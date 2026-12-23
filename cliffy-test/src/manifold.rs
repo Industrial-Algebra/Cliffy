@@ -139,16 +139,16 @@ impl MagnitudeConstraint {
 
 impl ManifoldConstraint for MagnitudeConstraint {
     fn satisfied(&self, point: &GA3) -> bool {
-        (point.magnitude() - self.target).abs() < 1e-10
+        (point.coefficient_norm() - self.target).abs() < 1e-10
     }
 
     fn distance(&self, point: &GA3) -> f64 {
-        (point.magnitude() - self.target).abs()
+        (point.coefficient_norm() - self.target).abs()
     }
 
     #[allow(clippy::arithmetic_side_effects)] // GA domain arithmetic: custom Multivector operators, pure and panic-free
     fn project(&self, point: &GA3) -> GA3 {
-        let mag = point.magnitude();
+        let mag = point.coefficient_norm();
         if mag > 1e-10 {
             point * (self.target / mag)
         } else {
@@ -337,7 +337,7 @@ mod tests {
             "Projected point should be on sphere"
         );
         assert!(
-            (projected.magnitude() - 1.0).abs() < 1e-10,
+            (projected.coefficient_norm() - 1.0).abs() < 1e-10,
             "Projected magnitude should be 1"
         );
     }

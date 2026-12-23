@@ -29,10 +29,10 @@
 //!     name: "Magnitude is non-negative",
 //!     check: || {
 //!         let v = vector(1.0, 2.0, 3.0);
-//!         if v.magnitude() >= 0.0 {
+//!         if v.coefficient_norm() >= 0.0 {
 //!             TestResult::Pass
 //!         } else {
-//!             TestResult::fail_with_distance(v.magnitude(), "Negative magnitude")
+//!             TestResult::fail_with_distance(v.coefficient_norm(), "Negative magnitude")
 //!         }
 //!     }
 //! };
@@ -131,7 +131,7 @@ mod tests {
     #[test]
     fn test_vector_creation() {
         let v = vector(1.0, 2.0, 3.0);
-        assert!((v.magnitude() - 14.0_f64.sqrt()).abs() < 1e-10);
+        assert!((v.coefficient_norm() - 14.0_f64.sqrt()).abs() < 1e-10);
     }
 
     #[test]
@@ -141,12 +141,12 @@ mod tests {
         let result = sandwich(&identity, &v);
 
         // Identity sandwich should return the same vector
-        assert!((v.magnitude() - result.magnitude()).abs() < 1e-10);
+        assert!((v.coefficient_norm() - result.coefficient_norm()).abs() < 1e-10);
     }
 
     #[test]
     fn test_bivector_creation() {
         let b = bivector(1.0, 0.0, 0.0);
-        assert!(b.magnitude() > 0.0);
+        assert!(b.coefficient_norm() > 0.0);
     }
 }

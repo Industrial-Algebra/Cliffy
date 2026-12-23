@@ -1461,7 +1461,7 @@ impl GeometricState {
     #[wasm_bindgen]
     #[must_use]
     pub fn magnitude(&self) -> f64 {
-        self.inner.magnitude()
+        self.inner.coefficient_norm()
     }
 
     /// Set the state to a scalar value.

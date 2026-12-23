@@ -240,9 +240,11 @@ mod tests {
             let rotor = Rotor::from_axis_angle(
                 &Vector::<3, 0, 0>::from_components(axis[0], axis[1], axis[2]),
                 std::f64::consts::FRAC_PI_2,
-            );
-            let got =
-                v3(&rotor.apply_to_vector(&Vector::<3, 0, 0>::from_components(1.0, 0.0, 0.0)));
+            )
+            .expect("unit axis is normalizable");
+            let got = v3(&rotor
+                .apply_to_vector(&Vector::<3, 0, 0>::from_components(1.0, 0.0, 0.0))
+                .expect("rotor application yields a pure vector"));
             let (ex, ey, ez) = expected;
             assert!(
                 (got.0 - ex).abs() < 1e-12
@@ -268,7 +270,8 @@ mod tests {
             let rotor = Rotor::from_axis_angle(
                 &Vector::<3, 0, 0>::from_components(axis[0], axis[1], axis[2]),
                 std::f64::consts::FRAC_PI_2,
-            );
+            )
+            .expect("unit axis is normalizable");
             let q = from_amari_rotor(&rotor);
             assert!((q.w - hamilton.0).abs() < 1e-12, "axis {name}: w = {}", q.w);
             assert!((q.x - hamilton.1).abs() < 1e-12, "axis {name}: x = {}", q.x);
@@ -284,13 +287,13 @@ mod tests {
         let axis = Vector::<3, 0, 0>::from_components(1.0, 2.0, -0.5);
         for angle_deg in [0.0f64, 17.0, 45.0, 90.0, 179.0, 244.0, 359.0] {
             let angle = angle_deg.to_radians();
-            let original = Rotor::from_axis_angle(&axis, angle);
+            let original = Rotor::from_axis_angle(&axis, angle).expect("axis is normalizable");
             let roundtripped = from_amari_rotor(&original).to_amari_rotor();
 
             let v = Vector::<3, 0, 0>::from_components(0.3, -1.2, 2.0);
             let (a, b) = (
-                v3(&original.apply_to_vector(&v)),
-                v3(&roundtripped.apply_to_vector(&v)),
+                v3(&original.apply_to_vector(&v).expect("pure vector")),
+                v3(&roundtripped.apply_to_vector(&v).expect("pure vector")),
             );
             assert!(
                 (a.0 - b.0).abs() < 1e-10 && (a.1 - b.1).abs() < 1e-10 && (a.2 - b.2).abs() < 1e-10,

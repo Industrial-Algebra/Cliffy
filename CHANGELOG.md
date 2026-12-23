@@ -6,6 +6,45 @@ All notable changes to Cliffy are documented here. Format follows
 
 ## [Unreleased]
 
+### Changed (WS-A — Amari 0.25.0-Thue adoption)
+
+- `amari-core` 0.24.1 → **0.25.0**, `amari-flynn` 0.24.1 → **0.25.0**.
+  Thue ships the full amari-core correctness remediation (CORE-W00..W04,
+  the M-REP-D AVX2 kernel repair) — "mathematical correctness is
+  paramount; compatibility is not a constraint" (Amari audit policy).
+  Cliffy's adoption, by site:
+  - `Multivector::magnitude()` → `coefficient_norm()` everywhere (the
+    audit's vocabulary: the coefficient L2 norm is signature-independent
+    and is NOT the signed metric quadratic form). `GeometricState::magnitude()`
+    is retained as a `#[deprecated]` alias for one release cycle.
+  - `Multivector::normalize()` removed upstream (CORE-07: it divided by the
+    indefinite metric norm and pruned at 1e-14, scale-dependently). Each
+    Cliffy site now normalizes explicitly by coefficient norm with its
+    policy stated: `GeometricState::normalize` (None for exact zero, no
+    tolerance), `Rotor::normalize` (identity for zero), `reflection` uses the
+    typed `Vector::normalize` (positive-square only — the right gate for a
+    plane normal), generators/physics gain a local `unit_coefficient` /
+    `unit_or_zero` helper preserving the former zero-stays-zero policy.
+  - Fallible rotor API: `Rotor::{from_bivector, from_axis_angle,
+    to_rotation_matrix, apply_to_vector}` and `Multivector::exp()` now
+    return `Result`. Non-test sites unwrap with the reason stated (guards
+    exclude the failure modes); `delta.rs`'s compressed-delta path falls
+    back to ADDITIVE application when `exp` fails rather than dropping the
+    update; test fixtures `.expect()`.
+  - `amari-flynn`: `verify_probability_bound` → `verify_violation_bound`
+    (audit F1: the old name hid which frame the bound referred to; Cliffy's
+    predicate is true on failure, so the violation frame is the intended
+    one — semantic-preserving). `verify_with_monte_carlo` now REQUIRES the
+    hold predicate; 0.24.1 hard-coded `|| true`, which made
+    `verify_with_smt`'s SMT cross-check **vacuous**. It now supplies the
+    invariant's own check — a value-oracle upgrade, not just a port.
+  - `Vector::mv` is private; test code uses `as_multivector()`.
+- Adoption evidence (the "silent class" the plan named): **313 nextest +
+  32 doctests green on nightly AND stable**, clippy `-D warnings` both
+  lanes, parity fixtures **byte-stable** under the remediated substrate,
+  rustdoc 0 warnings. No bit-shift observed in any Cliffy-exercised path —
+  Cliffy's GA3-Euclidean usage sits inside the corrected domains.
+
 ### Removed (breaking — Phase 2 WS0, the salvage reaches tsukoshi)
 
 - `cliffy-tsukoshi`: `GeometricCRDT`, `GeometricOperation`, `OperationType`,

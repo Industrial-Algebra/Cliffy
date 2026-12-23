@@ -119,10 +119,14 @@ impl RotorObservation {
             return Rotor::identity();
         }
         let scale = sin_half / s;
+        // Fallible in amari-core 0.25 (NullVector / NotNormalizable). The
+        // guards above exclude both (|axis| = sin_half >= 1e-12, finite
+        // inputs enforced at the wire); identity is the degenerate rotor.
         Rotor::from_axis_angle(
             &amari_core::Vector::from_components(self.x * scale, self.y * scale, self.z * scale),
             2.0 * half_angle,
         )
+        .unwrap_or_else(|_| Rotor::identity())
     }
 }
 
@@ -557,7 +561,9 @@ mod tests {
     #[test]
     fn identity_rotor_observation_converts_to_identity_rotor() {
         let rotor = RotorObservation::identity().to_amari_rotor();
-        let m = rotor.to_rotation_matrix();
+        let m = rotor
+            .to_rotation_matrix()
+            .expect("identity rotor has a rotation matrix");
         let identity = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
         for i in 0..3 {
             for j in 0..3 {

@@ -45,7 +45,7 @@
 ///         let r = arbitrary_rotor(&mut gen);
 ///         let rotated = cliffy_test::sandwich(&r, &v);
 ///
-///         let diff = (v.magnitude() - rotated.magnitude()).abs();
+///         let diff = (v.coefficient_norm() - rotated.coefficient_norm()).abs();
 ///         if diff < 1e-6 {
 ///             TestResult::Pass
 ///         } else {

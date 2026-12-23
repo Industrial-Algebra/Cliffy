@@ -230,7 +230,7 @@ impl Projection for MagnitudeProjection {
     type Output = f64;
 
     fn project(&self, mv: &GA3) -> f64 {
-        mv.magnitude()
+        mv.coefficient_norm()
     }
 
     fn name(&self) -> &'static str {
@@ -433,9 +433,9 @@ mod tests {
         let proj = TypedVectorProjection;
         let result = proj.project(&mv);
         // GA3 vector indices: 1=e1, 2=e2, 4=e3
-        assert!((result.mv.get(1) - 1.0).abs() < 1e-10);
-        assert!((result.mv.get(2) - 2.0).abs() < 1e-10);
-        assert!((result.mv.get(4) - 3.0).abs() < 1e-10);
+        assert!((result.as_multivector().get(1) - 1.0).abs() < 1e-10);
+        assert!((result.as_multivector().get(2) - 2.0).abs() < 1e-10);
+        assert!((result.as_multivector().get(4) - 3.0).abs() < 1e-10);
     }
 
     #[test]

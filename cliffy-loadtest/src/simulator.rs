@@ -124,7 +124,7 @@ impl SimulatedUser {
     #[must_use]
     pub fn divergence_from(&self, reference: &GA3) -> f64 {
         let diff = &self.state - reference;
-        diff.magnitude()
+        diff.coefficient_norm()
     }
 }
 

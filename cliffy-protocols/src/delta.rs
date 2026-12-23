@@ -156,8 +156,8 @@ pub fn compute_delta_compressed(from: &GA3, to: &GA3) -> GA3 {
     //
     // For now, we use a simplified version that works well for
     // scalar-dominated multivectors
-    let from_mag = from.magnitude();
-    let to_mag = to.magnitude();
+    let from_mag = from.coefficient_norm();
+    let to_mag = to.coefficient_norm();
 
     if from_mag < 1e-10 {
         // Can't compute log of zero - fall back to additive
@@ -187,9 +187,17 @@ pub fn apply_delta(state: &mut GA3, delta: &StateDelta) {
                 .geometric_product(&rev);
         }
         DeltaEncoding::Compressed => {
-            // Exponential application: exp(delta) * state
-            let exp_delta = delta.transform.exp();
-            *state = exp_delta.geometric_product(state);
+            // Exponential application: exp(delta) * state. amari-core 0.25
+            // made `exp` fallible (ExpError: series non-convergence or a
+            // non-finite result — CORE-03/04). A delta whose exponential
+            // fails is not a valid compressed delta; apply it ADDITIVELY
+            // (the DeltaEncoding::Additive semantics) so the state still
+            // moves in the intended direction rather than the update being
+            // silently dropped.
+            match delta.transform.exp() {
+                Ok(exp_delta) => *state = exp_delta.geometric_product(state),
+                Err(_) => *state = &delta.transform + state,
+            }
         }
     }
 }

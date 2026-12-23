@@ -144,10 +144,23 @@ impl GeometricState {
         Bivector::from_components(mv.get(3), mv.get(5), mv.get(6))
     }
 
-    /// Get the magnitude (norm) of the state
+    /// Signature-independent L2 norm of the coefficient vector.
+    ///
+    /// Always non-negative; zero only for the exact zero element. This is
+    /// the coefficient magnitude, NOT the signed metric quadratic form
+    /// (which may be negative or null in mixed signatures) — the naming
+    /// follows amari-core 0.25's post-audit vocabulary (CORE-W02).
+    #[must_use]
+    pub fn coefficient_norm(&self) -> f64 {
+        self.inner.lock().coefficient_norm()
+    }
+
+    /// Alias for [`coefficient_norm`](Self::coefficient_norm).
+    ///
+    /// #[deprecated = "name implied a metric magnitude; use `coefficient_norm` — the audit (amari CORE-07) made the distinction load-bearing"]
     #[must_use]
     pub fn magnitude(&self) -> f64 {
-        self.inner.lock().magnitude()
+        self.coefficient_norm()
     }
 
     /// Project using a projection type
@@ -292,18 +305,29 @@ impl GeometricState {
         Self::new(a.geometric_product(&b))
     }
 
-    /// Normalize the state to unit magnitude
+    /// Scale to unit coefficient norm; `None` for the exact zero element.
+    ///
+    /// Normalization is by the signature-independent coefficient norm,
+    /// not the signed metric quadratic form — amari-core 0.25 removed the
+    /// indefinite-norm `Multivector::normalize` (CORE-07: null ≈ zero) and
+    /// this is the explicit replacement. No tolerance: any non-zero state
+    /// normalizes; only exact zero returns `None`.
+    #[must_use]
     pub fn normalize(&self) -> Option<Self> {
         let mv = self.inner.lock();
-        mv.normalize().map(Self::new)
+        let norm = mv.coefficient_norm();
+        (norm > 0.0).then(|| Self::new(&*mv * (1.0 / norm)))
     }
 
-    /// Normalize in-place
+    /// Normalize in-place; returns whether the state was non-zero.
+    ///
+    /// Returns `false` (and leaves the state unchanged) for exact zero.
     #[must_use]
     pub fn normalize_mut(&self) -> bool {
         let mut inner = self.inner.lock();
-        if let Some(normalized) = inner.normalize() {
-            *inner = normalized;
+        let norm = inner.coefficient_norm();
+        if norm > 0.0 {
+            *inner = &*inner * (1.0 / norm);
             drop(inner);
             self.notify_subscribers();
             true
@@ -512,9 +536,9 @@ mod tests {
         let state = GeometricState::from_vector(1.0, 2.0, 3.0);
         let v = state.as_typed_vector();
         // GA3 vector indices: 1=e1, 2=e2, 4=e3
-        assert!((v.mv.get(1) - 1.0).abs() < 1e-10);
-        assert!((v.mv.get(2) - 2.0).abs() < 1e-10);
-        assert!((v.mv.get(4) - 3.0).abs() < 1e-10);
+        assert!((v.as_multivector().get(1) - 1.0).abs() < 1e-10);
+        assert!((v.as_multivector().get(2) - 2.0).abs() < 1e-10);
+        assert!((v.as_multivector().get(4) - 3.0).abs() < 1e-10);
     }
 
     #[test]
@@ -533,9 +557,9 @@ mod tests {
         state.set_typed_vector(&v);
         let result = state.as_typed_vector();
         // GA3 vector indices: 1=e1, 2=e2, 4=e3
-        assert!((result.mv.get(1) - 4.0).abs() < 1e-10);
-        assert!((result.mv.get(2) - 5.0).abs() < 1e-10);
-        assert!((result.mv.get(4) - 6.0).abs() < 1e-10);
+        assert!((result.as_multivector().get(1) - 4.0).abs() < 1e-10);
+        assert!((result.as_multivector().get(2) - 5.0).abs() < 1e-10);
+        assert!((result.as_multivector().get(4) - 6.0).abs() < 1e-10);
     }
 
     #[test]
@@ -554,7 +578,7 @@ mod tests {
         let state = GeometricState::from_vector(3.0, 4.0, 0.0);
         let normalized = state.normalize().unwrap();
 
-        let mag = normalized.magnitude();
+        let mag = normalized.coefficient_norm();
         assert!((mag - 1.0).abs() < 1e-10);
 
         let (x, y, _) = normalized.as_vector();

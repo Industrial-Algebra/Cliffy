@@ -15,7 +15,7 @@ parking_lot = "0.12"
 amari-core = { workspace = true }
 
 # Probabilistic contracts
-amari-flynn = "0.24.1"
+amari-flynn = "0.25.0"
 
 # Property-based testing
 quickcheck = "1.0"

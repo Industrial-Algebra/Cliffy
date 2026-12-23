@@ -69,7 +69,7 @@ impl GeometricError {
     /// - 0 = scalar, 1 = e1, 2 = e2, 3 = e12, 4 = e3, 5 = e13, 6 = e23, 7 = e123
     pub fn from_multivector(error_mv: &GA3, description: impl Into<String>) -> Self {
         Self {
-            distance: error_mv.magnitude(),
+            distance: error_mv.coefficient_norm(),
             gradient: [
                 error_mv.get(1), // e1 (0b001)
                 error_mv.get(2), // e2 (0b010)
@@ -140,7 +140,7 @@ mod tests {
         let mv = vector(1.0, 2.0, 3.0);
         let error = GeometricError::from_multivector(&mv, "Vector error");
 
-        assert!((error.distance - mv.magnitude()).abs() < 1e-10);
+        assert!((error.distance - mv.coefficient_norm()).abs() < 1e-10);
         assert_eq!(error.gradient[0], 1.0);
         assert_eq!(error.gradient[1], 2.0);
         assert_eq!(error.gradient[2], 3.0);

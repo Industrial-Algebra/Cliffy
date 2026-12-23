@@ -382,7 +382,7 @@ impl Manifold {
 
     fn constraint_distance(constraint: &ConstraintType, point: &GA3) -> f64 {
         match constraint {
-            ConstraintType::Magnitude(target) => (point.magnitude() - target).abs(),
+            ConstraintType::Magnitude(target) => (point.coefficient_norm() - target).abs(),
             ConstraintType::Scalar(target) => (point.get(0) - target).abs(),
             ConstraintType::PureVector => {
                 let s = point.get(0);
@@ -423,7 +423,7 @@ impl Manifold {
     fn project_constraint(constraint: &ConstraintType, point: &GA3) -> GA3 {
         match constraint {
             ConstraintType::Magnitude(target) => {
-                let mag = point.magnitude();
+                let mag = point.coefficient_norm();
                 if mag > 1e-10 {
                     point * (*target / mag)
                 } else {
@@ -666,7 +666,7 @@ pub fn assert_magnitude(coeffs: &[f64], expected: f64, tolerance: f64) -> TestRe
     }
 
     let point = GA3::from_coefficients(coeffs.to_vec());
-    let actual = point.magnitude();
+    let actual = point.coefficient_norm();
     let diff = (actual - expected).abs();
 
     if diff < tolerance {
@@ -691,7 +691,7 @@ pub fn assert_zero(coeffs: &[f64], tolerance: f64) -> TestResult {
     }
 
     let point = GA3::from_coefficients(coeffs.to_vec());
-    let mag = point.magnitude();
+    let mag = point.coefficient_norm();
 
     if mag < tolerance {
         TestResult::pass()

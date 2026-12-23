@@ -177,7 +177,7 @@ impl<T: FromGeometric + Default> FromGeometric for Option<T> {
     fn from_geometric(mv: &GA3) -> Self {
         // Check e3 component (index 4) for Some marker; a near-zero
         // multivector decodes as None, anything else as Some.
-        if mv.get(4) > 0.5 || mv.magnitude() >= 1e-10 {
+        if mv.get(4) > 0.5 || mv.coefficient_norm() >= 1e-10 {
             Some(T::from_geometric(mv))
         } else {
             None

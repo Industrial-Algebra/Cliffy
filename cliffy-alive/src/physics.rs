@@ -4,6 +4,23 @@
 //! to create natural movement, forces, and interactions for living UI elements.
 
 use cliffy_core::{GeometricState, Multivector, GA3};
+
+/// Scale to unit COEFFICIENT norm; the zero element for a zero input.
+///
+/// amari-core 0.25 removed the indefinite-metric `Multivector::normalize`
+/// (CORE-07). The physics here treats GA3 elements as Euclidean 3-vectors
+/// (positions, velocities, directions), where coefficient norm is the
+/// magnitude — so this explicit form is the faithful replacement, and it
+/// keeps the existing "zero stays zero" policy of every former
+/// `normalize().unwrap_or_else(Multivector::zero)` call.
+pub(crate) fn unit_or_zero(mv: &GA3) -> GA3 {
+    let norm = mv.coefficient_norm();
+    if norm > 0.0 {
+        mv * (1.0 / norm)
+    } else {
+        Multivector::zero()
+    }
+}
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use uuid::Uuid;
@@ -253,7 +270,7 @@ impl Force {
         Self {
             force_type,
             strength,
-            direction: direction.normalize().unwrap_or_else(Multivector::zero),
+            direction: unit_or_zero(&direction),
             range: force_type.range(),
             is_active: true,
         }
@@ -554,7 +571,7 @@ impl PhysicsEngine {
             if let (Some(pos_a), Some(pos_b)) = (cell_positions.get(id_a), cell_positions.get(id_b))
             {
                 let distance_vector = pos_b.clone() - pos_a.clone();
-                let distance = distance_vector.magnitude();
+                let distance = distance_vector.coefficient_norm();
 
                 if distance <= force.range && distance > 0.0 {
                     let force_vector =
@@ -592,15 +609,12 @@ impl PhysicsEngine {
                 if neighbor_id != *id {
                     if let Some(neighbor_pos) = cell_positions.get(&neighbor_id) {
                         let distance_vector = neighbor_pos.clone() - position.clone();
-                        let distance = distance_vector.magnitude();
+                        let distance = distance_vector.coefficient_norm();
 
                         if distance > 0.0 && distance < 3.0 {
                             let spring_constant =
                                 self.config.connection_spring_strength * (3.0 - distance) / 3.0;
-                            let spring_force = distance_vector
-                                .normalize()
-                                .unwrap_or_else(Multivector::zero)
-                                * spring_constant;
+                            let spring_force = unit_or_zero(&distance_vector) * spring_constant;
 
                             physics.apply_force(spring_force);
                         }
@@ -631,7 +645,7 @@ impl PhysicsEngine {
                 {
                     let pos_a = physics_a.position_vector();
                     let pos_b = physics_b.position_vector();
-                    let distance = (pos_b - pos_a).magnitude();
+                    let distance = (pos_b - pos_a).coefficient_norm();
 
                     // Collision threshold (simplified as unit radius)
                     let collision_distance = 1.0;
@@ -669,9 +683,7 @@ impl PhysicsEngine {
         };
 
         // Collision normal
-        let normal = (pos_b - pos_a)
-            .normalize()
-            .unwrap_or_else(Multivector::zero);
+        let normal = unit_or_zero(&(pos_b - pos_a));
 
         // Separate objects
         let overlap = collision_distance - distance;
@@ -715,23 +727,16 @@ impl PhysicsEngine {
     fn enforce_limits(&mut self) {
         for physics in self.cell_physics.values_mut() {
             // Limit velocity
-            let velocity_magnitude = physics.velocity.magnitude();
+            let velocity_magnitude = physics.velocity.coefficient_norm();
             if velocity_magnitude > self.config.max_velocity {
-                physics.velocity = physics
-                    .velocity
-                    .normalize()
-                    .unwrap_or_else(Multivector::zero)
-                    * self.config.max_velocity;
+                physics.velocity = unit_or_zero(&physics.velocity) * self.config.max_velocity;
             }
 
             // Limit acceleration
-            let acceleration_magnitude = physics.acceleration.magnitude();
+            let acceleration_magnitude = physics.acceleration.coefficient_norm();
             if acceleration_magnitude > self.config.max_acceleration {
-                physics.acceleration = physics
-                    .acceleration
-                    .normalize()
-                    .unwrap_or_else(Multivector::zero)
-                    * self.config.max_acceleration;
+                physics.acceleration =
+                    unit_or_zero(&physics.acceleration) * self.config.max_acceleration;
             }
         }
     }
@@ -802,7 +807,7 @@ mod tests {
         let physics = CellPhysics::new(position.clone(), UICellType::ButtonCore);
 
         let calculated_force = force.calculate_force_at(&position, &physics);
-        assert!(calculated_force.magnitude() > 0.0);
+        assert!(calculated_force.coefficient_norm() > 0.0);
     }
 
     #[test]

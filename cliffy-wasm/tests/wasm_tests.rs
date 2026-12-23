@@ -385,7 +385,7 @@ fn test_geometric_state_magnitude() {
     use cliffy_wasm::GeometricState;
 
     let state = GeometricState::from_vector(3.0, 4.0, 0.0);
-    let mag = state.magnitude();
+    let mag = state.coefficient_norm();
 
     assert!((mag - 5.0).abs() < 1e-10);
 }

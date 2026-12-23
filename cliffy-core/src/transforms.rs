@@ -80,7 +80,7 @@ impl Rotor {
         // Note: Negate to match standard right-hand rotation convention
         let biv = Bivector::<3, 0, 0>::from_components(-xy, -xz, -yz);
         let biv_mv = GA3::from_bivector(&biv);
-        let mag = biv_mv.magnitude();
+        let mag = biv_mv.coefficient_norm();
 
         if mag < 1e-10 {
             // Degenerate case - return identity
@@ -145,12 +145,22 @@ impl Rotor {
         }
     }
 
-    /// Normalize the rotor to unit magnitude
+    /// Normalize to unit coefficient norm (identity for the zero rotor).
+    ///
+    /// By coefficient norm, not the indefinite metric norm (amari-core 0.25
+    /// removed `Multivector::normalize`, CORE-07); a rotor in Cl(3,0,0) has
+    /// positive scalar-part square, so the two coincide on the versor
+    /// manifold and this only ever leaves it for the degenerate zero.
     #[must_use]
     pub fn normalize(&self) -> Self {
-        self.inner
-            .normalize()
-            .map_or_else(Self::identity, |normalized| Self { inner: normalized })
+        let norm = self.inner.coefficient_norm();
+        if norm > 0.0 {
+            Self {
+                inner: &self.inner * (1.0 / norm),
+            }
+        } else {
+            Self::identity()
+        }
     }
 
     /// Get the rotation angle (in radians)
@@ -183,7 +193,7 @@ impl Rotor {
         // cliffy negates bivector components in from_bivector_angle)
         let biv =
             Bivector::<3, 0, 0>::from_components(-e12 / biv_mag, -e13 / biv_mag, -e23 / biv_mag);
-        AmariRotor::from_bivector(&biv, self.angle())
+        AmariRotor::from_bivector(&biv, self.angle()).unwrap_or_else(|_| AmariRotor::identity())
     }
 
     /// Create from an amari-core `Rotor<3,0,0>`
@@ -271,13 +281,15 @@ impl Versor {
     pub fn reflection(normal_x: f64, normal_y: f64, normal_z: f64) -> Self {
         // A reflection is represented by the unit vector normal to the plane
         let vec = Vector::<3, 0, 0>::from_components(normal_x, normal_y, normal_z);
-        let mv = GA3::from_vector(&vec);
-        let normalized = mv
+        // Typed `Vector::normalize` (amari-core 0.25): Some only for a
+        // strictly positive metric square — exactly the right gate for a
+        // plane normal. A zero normal is a caller error; fall back to e1 so
+        // the versor stays valid rather than dividing by zero.
+        let normalized = vec
             .normalize()
-            .unwrap_or_else(|| GA3::from_vector(&Vector::from_components(1.0, 0.0, 0.0)));
-
+            .unwrap_or_else(|| Vector::from_components(1.0, 0.0, 0.0));
         Self {
-            inner: normalized,
+            inner: GA3::from_vector(&normalized),
             is_even: false,
         }
     }
@@ -593,9 +605,9 @@ mod tests {
         let r = Rotor::from_bivector_angle(1.23, 1.0, 2.0, 3.0);
         let v = GA3::from_vector(&Vector::from_components(3.0, 4.0, 5.0));
 
-        let original_mag = v.magnitude();
+        let original_mag = v.coefficient_norm();
         let rotated = r.transform(&v);
-        let rotated_mag = rotated.magnitude();
+        let rotated_mag = rotated.coefficient_norm();
 
         assert!(
             (original_mag - rotated_mag).abs() < 1e-10,

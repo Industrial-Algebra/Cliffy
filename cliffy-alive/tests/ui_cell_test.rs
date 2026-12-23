@@ -7,7 +7,7 @@ fn test_ui_cell_has_geometric_state() {
 
     let state = cell.nucleus();
     // GeometricState wraps a GA3 (3D Clifford algebra)
-    assert!(state.multivector().magnitude() >= 0.0);
+    assert!(state.multivector().coefficient_norm() >= 0.0);
 
     // Can extract visual properties
     let position = cell.position(); // x, y from geometric state

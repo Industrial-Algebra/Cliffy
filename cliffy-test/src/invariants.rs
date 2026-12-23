@@ -113,11 +113,15 @@ where
     /// Verify and cross-check against SMT obligation via Monte Carlo
     ///
     /// Runs the invariant check, then verifies the generated SMT obligation
-    /// statistically for consistency.
+    /// statistically. The obligation's HOLD predicate is the invariant
+    /// itself (a sample holds when the check does not fail) — amari-flynn
+    /// 0.25 requires the caller to supply it; 0.24.1 hard-coded `|| true`,
+    /// which made this cross-check vacuous.
     pub fn verify_with_smt(&self, samples: usize) -> (InvariantTestReport, VerificationResult) {
         let report = self.verify(samples);
         let obligation = self.export_smt();
-        let smt_result = obligation.verify_with_monte_carlo(samples);
+        let smt_result = obligation
+            .verify_with_monte_carlo(|| !matches!((self.check)(), TestResult::Fail(_)), samples);
         (report, smt_result)
     }
 }
@@ -198,7 +202,8 @@ where
     pub fn verify_with_smt(&self, samples: usize) -> (InvariantTestReport, VerificationResult) {
         let report = self.verify_probabilistic(samples);
         let obligation = self.export_smt(samples);
-        let smt_result = obligation.verify_with_monte_carlo(samples);
+        let smt_result = obligation
+            .verify_with_monte_carlo(|| !matches!((self.check)(), TestResult::Fail(_)), samples);
         (report, smt_result)
     }
 
@@ -210,8 +215,13 @@ where
         let sample_errors: parking_lot::Mutex<Vec<GeometricError>> =
             parking_lot::Mutex::new(Vec::new());
 
-        // Use Monte Carlo verification
-        let result = verifier.verify_probability_bound(
+        // Monte Carlo verification of a VIOLATION bound: the predicate is
+        // true when a sample fails, so the bound is on the failure
+        // probability. amari-flynn 0.25 renamed the old
+        // `verify_probability_bound` (audit F1: the name hid which frame
+        // the bound referred to) — for this predicate the violation frame
+        // is the intended one, so the rename is semantic-preserving.
+        let result = verifier.verify_violation_bound(
             || {
                 let test_result = (self.check)();
                 if let TestResult::Fail(error) = test_result {
@@ -220,7 +230,7 @@ where
                     if errors.len() < 10 {
                         errors.push(error);
                     }
-                    true // Predicate returns true for failures
+                    true // violation: true for failures
                 } else {
                     false
                 }

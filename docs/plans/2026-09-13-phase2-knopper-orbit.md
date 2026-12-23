@@ -263,6 +263,24 @@ defect is live in our published substrate until we deliberately adopt
    proceeds (it is protocols-layer; its U2 contract is encoding, not
    numerics).
 
+### WS-A — EXECUTED (PR #366, `feature/amari-thue-adoption`)
+
+Adoption complete against the crates.io 0.25.0 pair. **Scope correction:
+the census below ("18 core + 6 flynn, zero on the wire path") was wrong**
+— it ran `cargo check --workspace` without `--all-targets` and stopped at
+the first lib failure. The real surface was ~45 sites across every crate,
+including the wire path's `observation.rs`/`delta.rs` (fallible
+`from_axis_angle`/`exp`), `cliffy-alive` (12), and test targets. A
+compile-error census must use `--workspace --all-targets --all-features`
+and run past the first failing crate.
+
+Silent-class outcome: **no bit-shift** — 313 nextest + 32 doctests both
+lanes, parity fixtures byte-stable. Cliffy's GA3-Euclidean usage sits
+inside the corrected domains. One genuine upgrade surfaced: amari-flynn
+0.25's `verify_with_monte_carlo` requires the hold predicate (0.24.1
+hard-coded `|| true`), which made Cliffy's `verify_with_smt` cross-check
+vacuous — now wired to the invariant's own check.
+
 ### WS-A scope — FINAL (Amari 0.25.0-Thue released 2026-12-22, tag f1964365)
 
 **WS-A is now unblocked.** The full core remediation ships in Thue

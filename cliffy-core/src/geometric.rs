@@ -16,7 +16,8 @@ use std::hash::{Hash, Hasher};
 /// 3D Euclidean geometric algebra Cl(3,0)
 ///
 /// This is the default algebra used for UI state in Cliffy.
-/// It has 8 basis elements: 1, e1, e2, e3, e12, e13, e23, e123
+/// Coefficient order is amari-core's canonical grade-then-index layout:
+/// `[1, e1, e2, e12, e3, e13, e23, e123]` — note e12 precedes e3.
 pub type GA3 = Multivector<3, 0, 0>;
 
 /// Convert a value into its geometric representation
@@ -240,15 +241,21 @@ impl<A: IntoGeometric, B: IntoGeometric> IntoGeometric for (A, B) {
         let a_mv = self.0.into_geometric();
         let b_mv = self.1.into_geometric();
 
-        // Store A's scalar in grade 0, B's scalar in e1 component
+        // Store A's scalar in grade 0, B's scalar in the e1 blade.
+        // Coefficient order is amari-core's canonical grade-then-index
+        // `[1, e1, e2, e12, e3, e13, e23, e123]`: A's e1 goes to e2
+        // (index 2), B's e1 to e3 (index 4). Index 3 is e12 and stays
+        // empty — an earlier revision wrote B there under a "e3"
+        // comment (agreement-oracle bug caught by the Thue discovery
+        // probe, whose documented order is the real one).
         // This is a simplified encoding - works for scalar-like types
         // (missing coefficients read as 0.0 = absent blade)
         let coeffs = vec![
             a_mv.get(0), // A in scalar
             b_mv.get(0), // B in e1
             a_mv.get(1), // A's e1 in e2
+            0.0,         // e12: empty
             b_mv.get(1), // B's e1 in e3
-            0.0,
             0.0,
             0.0,
             0.0,
@@ -264,8 +271,9 @@ impl<A: FromGeometric, B: FromGeometric> FromGeometric for (A, B) {
         let a_coeffs: Vec<f64> = vec![mv.get(0), mv.get(2), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
         let a_mv = GA3::from_coefficients(a_coeffs);
 
-        // Reconstruct B from e1 + e3
-        let b_coeffs: Vec<f64> = vec![mv.get(1), mv.get(3), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        // Reconstruct B from the e1 and e3 blades (indices 1 and 4 in
+        // amari-core's grade-then-index order; index 3 is e12).
+        let b_coeffs: Vec<f64> = vec![mv.get(1), mv.get(4), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
         let b_mv = GA3::from_coefficients(b_coeffs);
 
         (A::from_geometric(&a_mv), B::from_geometric(&b_mv))

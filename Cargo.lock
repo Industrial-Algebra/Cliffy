@@ -22,27 +22,14 @@ dependencies = [
 
 [[package]]
 name = "amari-automata"
-version = "0.19.1"
+version = "0.24.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8a6a25fb938dafa7d992d2029949abdaf2aef0b3c08314cb545617f664de22fa"
+checksum = "0a9e10ff55b220c13211753582423b9b0ba2c859166c3c918397df85fc27e703"
 dependencies = [
- "amari-core 0.19.1",
+ "amari-core",
  "amari-dual",
  "amari-tropical",
  "num-traits",
-]
-
-[[package]]
-name = "amari-core"
-version = "0.19.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3cc5ab574ec4cec99399797313991599b14752ed9c1e6e0aa254086aff08fc13"
-dependencies = [
- "approx",
- "bytemuck",
- "dashu-float",
- "num-traits",
- "thiserror 1.0.69",
 ]
 
 [[package]]
@@ -61,13 +48,13 @@ dependencies = [
 
 [[package]]
 name = "amari-dual"
-version = "0.19.1"
+version = "0.24.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f6aa59346473cc2f08d2baa0a441311973600ea53b200708b29abd5f80cea7a4"
+checksum = "65256ab71d603a3812e19a719d43fefb997363e09ebf0a147180090e51e5fc2a"
 dependencies = [
- "amari-core 0.19.1",
+ "amari-core",
  "num-traits",
- "thiserror 1.0.69",
+ "thiserror",
 ]
 
 [[package]]
@@ -94,13 +81,13 @@ dependencies = [
 
 [[package]]
 name = "amari-tropical"
-version = "0.19.1"
+version = "0.24.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d3a4773420fc8408371142be3c5ed5276c017e21a4e446145c5178fee8f7f207"
+checksum = "0e42e14c8c2686bf7160d4a0433ec0d84c88eb0be5325a1dc0917948c8b6aabd"
 dependencies = [
- "amari-core 0.19.1",
+ "amari-core",
  "num-traits",
- "thiserror 1.0.69",
+ "thiserror",
 ]
 
 [[package]]
@@ -296,7 +283,7 @@ name = "cliffy-alive"
 version = "0.1.0"
 dependencies = [
  "amari-automata",
- "amari-core 0.24.1",
+ "amari-core",
  "cliffy-core",
  "js-sys",
  "log",
@@ -314,7 +301,7 @@ dependencies = [
 name = "cliffy-core"
 version = "0.4.0"
 dependencies = [
- "amari-core 0.24.1",
+ "amari-core",
  "criterion",
  "parking_lot",
  "serde",
@@ -325,7 +312,7 @@ dependencies = [
 name = "cliffy-gpu"
 version = "0.4.0"
 dependencies = [
- "amari-core 0.24.1",
+ "amari-core",
  "bytemuck",
  "cliffy-core",
  "criterion",
@@ -345,7 +332,7 @@ dependencies = [
 name = "cliffy-loadtest"
 version = "0.4.0"
 dependencies = [
- "amari-core 0.24.1",
+ "amari-core",
  "cliffy-core",
  "cliffy-protocols",
  "cliffy-test",
@@ -363,7 +350,7 @@ dependencies = [
 name = "cliffy-protocols"
 version = "0.4.0"
 dependencies = [
- "amari-core 0.24.1",
+ "amari-core",
  "cliffy-core",
  "quickcheck",
  "quickcheck_macros",
@@ -377,7 +364,7 @@ dependencies = [
 name = "cliffy-test"
 version = "0.4.0"
 dependencies = [
- "amari-core 0.24.1",
+ "amari-core",
  "amari-flynn",
  "parking_lot",
  "quickcheck",
@@ -1881,9 +1868,9 @@ dependencies = [
 
 [[package]]
 name = "wide"
-version = "1.7.0"
+version = "1.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8cf05ca94c9fba0c51316899caa1d1e74a064fc310a5efa7375e614343d415be"
+checksum = "d920ac99c3c8edce110cb8d07dbb324d6d026011dce85b1e9355b70f0adacc4f"
 dependencies = [
  "bytemuck",
  "safe_arch",

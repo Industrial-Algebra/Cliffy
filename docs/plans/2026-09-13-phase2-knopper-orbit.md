@@ -263,7 +263,47 @@ defect is live in our published substrate until we deliberately adopt
    proceeds (it is protocols-layer; its U2 contract is encoding, not
    numerics).
 
-### WS-A empirical scope (probed 2026-10-16 against Amari develop @ 5f6ecce)
+### WS-A scope — FINAL (Amari 0.25.0-Thue released 2026-12-22, tag f1964365)
+
+**WS-A is now unblocked.** The full core remediation ships in Thue
+(W00–W04 + the M-REP-D AVX2 kernel repair, which was computing **wrong
+products** on AVX2 hardware). Adoption scope re-probed against the tag —
+**identical 18 core errors to the October probe, plus 6 flynn errors**
+(32 total, all in cliffy-core + cliffy-test; the wire path remains at
+zero direct errors):
+
+| Layer | Breaking change | Sites | Character |
+|---|---|---|---|
+| amari-core | `magnitude()` → `coefficient_norm()` | 10 | mechanical |
+| amari-core | `normalize()` → `Option<Self>` | 6 | policy: null → None, no tolerance |
+| amari-core | `Rotor::from_bivector` → `Result` | 1 | trivial |
+| amari-flynn | `verify_probability_bound(pred, bound)` → `verify_violation_bound` (audit F1: old name hid the frame) | 2 | **semantic** — Cliffy's predicate counts failures, so "violation" IS the right frame; rename with a comment |
+| amari-flynn | `verify_with_monte_carlo(pred)` → `(pred, samples)` | 2 | mechanical |
+| amari-flynn | `generate_probability_theory` removed | 0 | unused by Cliffy |
+
+**Two upstream findings filed:**
+- Amari#426: discovery probe `core:geometric-product` describes its
+  arrays as "binary basis-blade order" but the actual layout is
+  grade-then-index `[1,e1,e2,e12,e3,e13,e23,e123]`. That ambiguity
+  **directly exposed a Cliffy bug**: Cliffy#365, the `(A,B)` tuple
+  encoding wrote B's e1 into the e12 slot (agreement oracle, scalar
+  pairs never noticed). Fixed on `bugfix/pair-encoding-blade-order`.
+- Thue's CHANGELOG itemizes only CORE-02 under "Fixed"; W02/W03/W04 and
+  the M-REP AVX2 repair are in the tag but not in the release notes.
+  Downstream adopters reading the changelog would under-scope their
+  migration (as the first version of this section did). Worth a
+  changelog amendment upstream.
+
+**WS-A execution order:** adopt Cliffy#365 first (independent bug, on its
+own branch) → bump amari-core/flynn to 0.25 on a `feature/amari-thue`
+branch → mechanical renames → flynn frame-rename with the violation
+comment → **the silent class** (W01 pruning removal, W03 inverse/exp
+domains, W02 equality policy, M-REP AVX2 — all compile clean, all may
+shift bits) → full matrix + parity vectors + phase-1 probes, with every
+bit-shift attributed and dispositioned → share the downstream-consumer
+report upstream (Amari's remediation doctrine explicitly expects it).
+
+### WS-A empirical scope (October probe, superseded — kept for provenance)
 
 The full core remediation has landed on Amari develop (W00–W04 merged
 through #304; W04 rotor/duality survived 5 review rounds, F1–F21) but is

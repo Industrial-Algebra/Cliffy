@@ -191,6 +191,8 @@ cutover). Version target: **0.5.0**.
 
 ## 7. Open questions for the operator
 
+0. *(Added 2026-10-10 — see §8.)* The Amari remediation changes the
+   answers available below; read §8 first.
 1. **Knopper contract version**: is the U2 encoding contract published at a
    pin-able version (IA-documents contract lineage), or is Cliffy WS1 the
    forcing function to version it?
@@ -204,3 +206,180 @@ cutover). Version target: **0.5.0**.
    unchanged but re-published for parity), or tsukoshi-only 0.5.0
    (explicit divergence, breaking the one-version-everywhere story the
    rabbit hole criticized)?
+
+## 8. Amendment — Amari core audit and remediation (2026-10-10)
+
+The Amari core-foundations audit (PR #276, merged 2026-10-09) found
+mathematical inaccuracies in `amari-core`, and the maintainer's policy is
+explicit: *mathematical correctness is paramount; compatibility is not a
+constraint on these repairs; downstream consumers will be updated to the
+corrected mathematics.* The remediation programme (CORE-W00..W09) lands
+with **Amari 0.25.0**. Cliffy consumes `amari-core 0.24.1` — every audit
+defect is live in our published substrate until we deliberately adopt
+0.25.
+
+### Cliffy's exposure map (audited 2026-10-10)
+
+| Site | amari API | Audit finding | Fixed upstream? |
+|---|---|---|---|
+| `cliffy-core/src/transforms.rs` | `Rotor::inverse()` ×3 | CORE-01 (inverse wrong outside versor domain) → W03 | **No** |
+| `cliffy-core/src/transforms.rs` | `Rotor::slerp()` ×3 | CORE-11 (rotor log/power loses double cover) → W07 | **No** |
+| `cliffy-protocols/src/delta.rs` | `.exp()` ×1 | CORE-03/04 (exp dispatch) → W04 | **No** (GA3-Euclidean bivectors square to negative scalars; the demonstrated nilpotent/nonsimple failures are out-of-signature, but this is unverified-by-oracle, not verified) |
+| coefficient arithmetic, `projection.rs`, `state.rs` | products, norms | CORE-02 (1e-14 pruning breaks associativity) → W01 | **Yes** (#282, on Amari develop → 0.25.0) |
+| null/metric semantics | `norm()` | CORE-07 → W02 | **Yes** (#285, → 0.25.0) |
+| `cliffy-protocols` wire path | conversions only (`from_amari_rotor`, `from_components`) + own `eigen.rs` | none — deliberately self-contained | n/a |
+| **tsukoshi (pure TS)** | none | none | n/a |
+
+### Amendments to this plan
+
+1. **Open question 4 is answered by this table.** Ship **tsukoshi-only
+   0.5.0** (WS0): tsukoshi has zero amari exposure, so its breaking
+   release is clean regardless of the substrate. Defer the Rust workspace
+   version bump until Amari 0.25 adoption — publishing a Rust 0.5.0 on
+   known-defective 0.24.1 math would put a fresh version number on
+   unfixed CORE-01/11 slerp/inverse paths.
+2. **New workstream WS-A — Amari 0.25 adoption** (gated on Amari 0.25.0
+   release; slot after WS2, before or parallel with WS1):
+   - Bump `amari-core` to 0.25 and adopt breaking changes per the
+     remediation's downstream guidance.
+   - Review the audit diffs for `inverse`, `slerp`, `exp` specifically;
+     adjust `transforms.rs` call sites (the versor-domain posture the
+     audit blesses is the one Cliffy should already be in — rotors, not
+     general multivectors).
+   - Re-run the full matrix plus the WS0 parity vectors (expected stable:
+     the wire projections don't consume amari numerics) and the
+     geometric-mean invariants in `cliffy-test`.
+   - Adoption evidence doubles as Amari's downstream-consumer validation
+     — share results upstream.
+3. **Until WS-A lands**: the 0.4.x/0.5.x documentation states plainly
+   that `cliffy-core` rotor transforms inherit amari-core 0.24.1's known
+   defects (CORE-01, CORE-11) and that the wire-critical path
+   (ObservationSet + projections) does not. No emergency patch: the
+   affected paths are single-node transform helpers, not the distributed
+   soundness core — but users doing rotor interpolation deserve the
+   warning.
+4. **Sequencing**: WS0 (merging) → WS-L → WS2 → **WS-A (when 0.25.0
+   ships)** → WS1 → WS3. If Amari 0.25.0 slips past WS1's completion, WS1
+   proceeds (it is protocols-layer; its U2 contract is encoding, not
+   numerics).
+
+### WS-A scope — FINAL (Amari 0.25.0-Thue released 2026-12-22, tag f1964365)
+
+**WS-A is now unblocked.** The full core remediation ships in Thue
+(W00–W04 + the M-REP-D AVX2 kernel repair, which was computing **wrong
+products** on AVX2 hardware). Adoption scope re-probed against the tag —
+**identical 18 core errors to the October probe, plus 6 flynn errors**
+(32 total, all in cliffy-core + cliffy-test; the wire path remains at
+zero direct errors):
+
+| Layer | Breaking change | Sites | Character |
+|---|---|---|---|
+| amari-core | `magnitude()` → `coefficient_norm()` | 10 | mechanical |
+| amari-core | `normalize()` → `Option<Self>` | 6 | policy: null → None, no tolerance |
+| amari-core | `Rotor::from_bivector` → `Result` | 1 | trivial |
+| amari-flynn | `verify_probability_bound(pred, bound)` → `verify_violation_bound` (audit F1: old name hid the frame) | 2 | **semantic** — Cliffy's predicate counts failures, so "violation" IS the right frame; rename with a comment |
+| amari-flynn | `verify_with_monte_carlo(pred)` → `(pred, samples)` | 2 | mechanical |
+| amari-flynn | `generate_probability_theory` removed | 0 | unused by Cliffy |
+
+**Two upstream findings filed:**
+- Amari#426: discovery probe `core:geometric-product` describes its
+  arrays as "binary basis-blade order" but the actual layout is
+  grade-then-index `[1,e1,e2,e12,e3,e13,e23,e123]`. That ambiguity
+  **directly exposed a Cliffy bug**: Cliffy#365, the `(A,B)` tuple
+  encoding wrote B's e1 into the e12 slot (agreement oracle, scalar
+  pairs never noticed). Fixed on `bugfix/pair-encoding-blade-order`.
+- Thue's CHANGELOG itemizes only CORE-02 under "Fixed"; W02/W03/W04 and
+  the M-REP AVX2 repair are in the tag but not in the release notes.
+  Downstream adopters reading the changelog would under-scope their
+  migration (as the first version of this section did). Worth a
+  changelog amendment upstream.
+
+**WS-A execution order:** adopt Cliffy#365 first (independent bug, on its
+own branch) → bump amari-core/flynn to 0.25 on a `feature/amari-thue`
+branch → mechanical renames → flynn frame-rename with the violation
+comment → **the silent class** (W01 pruning removal, W03 inverse/exp
+domains, W02 equality policy, M-REP AVX2 — all compile clean, all may
+shift bits) → full matrix + parity vectors + phase-1 probes, with every
+bit-shift attributed and dispositioned → share the downstream-consumer
+report upstream (Amari's remediation doctrine explicitly expects it).
+
+### WS-A empirical scope (October probe, superseded — kept for provenance)
+
+The full core remediation has landed on Amari develop (W00–W04 merged
+through #304; W04 rotor/duality survived 5 review rounds, F1–F21) but is
+**unreleased** — develop's amari-core is still 0.24.1, with 0.25.0 pending
+amari-rewrite completion. A scratch worktree probe (path dependency, full
+workspace check) gives the exact adoption scope:
+
+**Compile breakage: 18 errors, confined to cliffy-core (9) and
+cliffy-test (9); cliffy-protocols/wire path has ZERO direct errors**
+(§8's "amari-light" claim, empirically confirmed).
+
+| New API (remediated) | Old call | Cliffy sites |
+|---|---|---|
+| `Multivector::coefficient_norm()` (L2 of coefficients, explicitly not metric) | `.magnitude()` | 8: test/error.rs, test/generators.rs ×3, test/manifold.rs ×3, core/geometric.rs, core/projection.rs, core/state.rs, core/transforms.rs |
+| `normalize() -> Option<Self>` (Some only for positive metric square; null → None, no tolerance) | `.normalize() -> Self` | 4: core/transforms.rs ×2, core/state.rs ×2 — each needs a policy decision (propagate vs. fallback) |
+| `Rotor::from_bivector() -> Result<Self, RotorError>` | bare value | 1: core/transforms.rs `to_amari_rotor` |
+| `Rotor::{inverse, slerp, logarithm, power} -> Result<_, RotorError>` | bare values | **0 direct sites** — cliffy-core's own Rotor wrapper owns inverse/slerp internally |
+
+**The silent class (compiles clean, semantics changed) — the real WS-A
+work:** W01 removes the 1e-14 coefficient pruning (bit-exact outputs in
+cliffy-core paths may shift; the wire path is unaffected — own Jacobi);
+W03 corrects general inverse/exp domains (Cliffy's sites are
+GA3-Euclidean versors, likely behavior-equal, must be verified by the
+matrix, not assumed); W02's equality/metric policy may move
+`approx_eq`-based test expectations. WS-A's acceptance gate: full matrix
++ parity vectors + phase-1 probes green on the remediated substrate, with
+any bit-shift explicitly attributed and dispositioned.
+
+## 9. Workstream L — loadtest salvation (queued 2026-10-16)
+
+Source: `IA-documents/RESEARCH_REPORTS/RABBIT_HOLE_2026-10-16_Cliffy.md`
+("The Instrument That Was Never Run"). All headline findings verified
+firsthand against `develop`:
+
+- `cliffy-loadtest/src/simulator.rs` carries the fossil merge — `(a+b)*0.5`
+  under the doc comment "CRDT merge via geometric mean," the exact
+  non-semilattice doctrine the salvage executed, reimplemented inline
+  (born 2026-01-29, `cdd05fc`, untouched by the salvage window).
+- `test_simulation_convergence` asserts `check_count > 0` — the
+  vacuous-success predicate, fourth instance in this repo (annihilated-
+  replica agreement; publish workflow; loop counter; zero-test CI).
+- CI's `scale_100`/`scale_1000` lines select zero tests (the crate has no
+  `#[ignore]`d tests; the names are config constructors), wrapped in
+  `|| true` + `continue-on-error` — the scale suite has never executed.
+- `cliffy-protocols`, `cliffy-test`, and `tokio` are declared and unused;
+  the README documents an API (`Scenario::builder`, `convergence_rate`,
+  `p99_latency_ms`) that does not exist.
+- The crate wears 0.4.0 without the salvage's content; unpublished on
+  crates.io, so exposure is future-internal — Phase 2 evidence and the
+  10,000-user claim would be its first real consumers, and its numbers
+  would be wrong in the *plausible* way.
+
+### The cure (operator-approved shape; execution queued after #342/#333 merge)
+
+1. `SimulatedUser` becomes an `ObservationSet` client: users emit
+   timestamped observations; merge = union (the boring semilattice).
+   `network.rs` (topology/latency/jitter/loss) is doctrine-free plumbing
+   and survives untouched.
+2. Convergence assertions become value-oracular: after sync quiescence,
+   every replica's set equals the union of all emitted observations (SEC),
+   and projections are bit-identical across replicas. Threshold-vs-
+   reference divergence is deleted, not relaxed.
+3. Real `#[ignore]`d `scale_100`/`scale_1000` integration tests; CI lines
+   lose `|| true` and select tests that exist. A vacuity probe family
+   fossilizes all four instances (assert the selector matches >0 tests;
+   assert `converged`, not `check_count`).
+4. Wire the phantom deps: `cliffy-test` invariants on end-state,
+   `cliffy-protocols` real, `tokio` used or dropped. README reconciled to
+   the shipped API (the fictional builder API may be built deliberately
+   later, or dropped).
+5. CHANGELOG honesty line: 0.4.0's loadtest entry was version-bump-only.
+
+### Sequencing
+
+Amari-independent (no amari numerics in the cure), Rust-only (no
+interaction with #342). Order: **#342/#333 merges → WS-L → WS2 → WS-A
+(Amari 0.25) → WS1 → WS3**. WS-L goes first among Phase 2 workstreams
+because Phase 2's own evidence needs (latency under load, convergence at
+scale) consume this instrument; it must be trustworthy before it is cited.

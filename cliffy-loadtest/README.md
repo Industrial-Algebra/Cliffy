@@ -105,9 +105,14 @@ observations per user, no packet loss:
 
 | Test | Users | Topology | Rounds | Wall time |
 |---|---|---|---|---|
-| `scale_100` | 100 | full mesh | 1 | ~0.6 s |
-| `scale_1000` | 1,000 | full mesh | 1 | ~7.5 min |
-| `scale_10000` | 10,000 | hierarchical, fanout 10 | 8 | ~65 s |
+| `scale_100` | 100 | full mesh | 1 | ~0.1 s |
+| `scale_1000` | 1,000 | full mesh | 1 | ~2 s |
+| `scale_10000` | 10,000 | hierarchical, fanout 10 | 8 | ~2.5 min |
+
+Measured with `--exact` per test. (An earlier reading of "~7.5 min" for
+`scale_1000` was the substring selector running three tiers at once —
+`scale_1000` is a substring of `scale_10000` — not the test's cost. CI now
+selects each tier with `--exact`, and the guard asserts exactly one match.)
 
 **Full mesh is infeasible at 10,000 users** and the instrument says so
 rather than hiding it: the first round would ship ~2×10⁸ delta entries and

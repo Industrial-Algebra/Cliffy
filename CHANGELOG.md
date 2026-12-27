@@ -38,11 +38,18 @@ All notable changes to Cliffy are documented here. Format follows
   `scale_10000` — `#[ignore]`d, named for their CI selectors, asserting
   the oracle. CI's `|| true` / `continue-on-error` belts are gone;
   `scripts/assert-scale-selectors.sh` fails the job if any selector
-  matches zero tests (the vacuity that kept the job green for nine
-  months). **First measurements ever**: 100 users 0.6 s; 1,000 users
-  (full mesh) ~7.5 min; **10,000 users (hierarchical gossip, fanout 10) 8
-  rounds / 65 s.** Full mesh is infeasible at 10k (~2×10⁸ first-round delta
-  entries; OOM-observed) — reported, not hidden.
+  matches zero tests — and now asserts each tier's `--exact` selector
+  resolves to exactly ONE test, because a bare `scale_100` also matches
+  `scale_1000`/`scale_10000`/`scenario_scale_100_and_1000_converge` (the
+  first CI run of this job ground the 1000-user full mesh inside its
+  "100-user" step and was cancelled at the job timeout). The job runs on
+  PRs that touch the instrument (it was main/develop-only, so this PR's
+  own subject could merge with the job skipped — a green check that ran
+  nothing). **First measurements ever** (`--exact`, reference machine):
+  100 users ~0.1 s; 1,000 users (full mesh) ~2 s / 1 round; **10,000
+  users (hierarchical gossip, fanout 10) 8 rounds / ~2.5 min.** Full mesh
+  is infeasible at 10k (~2×10⁸ first-round delta entries; OOM-observed) —
+  reported, not hidden.
 - `tokio` / `tokio-test` dropped (nothing was async; the README's async
   builder was fiction). README rewritten against the shipped API and made
   falsifiable (`tests/readme_samples.rs` compiles and runs every sample);

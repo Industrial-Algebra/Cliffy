@@ -8,43 +8,54 @@
 # scale_100 -- --ignored || true` against a crate with ZERO #[ignore]d
 # tests. The selector matched nothing, cargo exited 0, and the job was
 # green for nine months. A test selector that matches zero tests is not a
-# passing test — it is an empty one. This guard makes that a FAILURE.
+# passing test — it is an empty one.
 #
-# Usage: scripts/assert-scale-selectors.sh [toolchain]
-# Exits non-zero if any selector resolves to fewer than one test.
+# The guard asserts EXACTLY what CI runs:
+#   - each tier is selected with --exact and must resolve to exactly 1 test
+#     (a bare substring `scale_100` also matches scale_1000/scale_10000/
+#     scenario_scale_100_and_1000_converge — the first CI run of this job
+#     ground through the 1000-user full mesh inside the "100-user" step);
+#   - the fast non-ignored selector resolves to >= 1 test.
+#
+# NOTE: --ignored must come AFTER the `--` separator — it is a test-binary
+# flag, not a cargo flag. Before `--` it is a cargo argument error, which
+# `|| true` would have swallowed.
+#
+# Usage: scripts/assert-scale-selectors.sh   (exits non-zero on drift)
 
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-# (test-name-substring, test-binary-flag). NOTE: --ignored must come AFTER
-# the `--` separator — it is a test-binary flag, not a cargo flag. Putting it
-# before `--` is a cargo argument error, which cargo reports on stderr and
-# exits non-zero... and `|| true` would have swallowed exactly that.
-SELECTORS=(
-  "scale_100|--ignored"
-  "scale_1000|--ignored"
-  "scale_10000|--ignored"
-  "scale|"
+TIERS=(
+  scale_100
+  scale_1000
+  scale_10000
+  lossy_mesh_reports_missing_fraction
 )
+
 status=0
 
-for entry in "${SELECTORS[@]}"; do
-  name="${entry%%|*}"
-  flag="${entry#*|}"
-  # shellcheck disable=SC2086  # intentional: flag may be empty
-  list=$(cargo test -p cliffy-loadtest --release "$name" -- $flag --list 2>/dev/null | grep -c ": test$" || true)
-  sel="$name ${flag:---}"
-  if [ "${list:-0}" -lt 1 ]; then
-    echo "VACUOUS SELECTOR: 'cargo test -p cliffy-loadtest $sel' matches 0 tests" >&2
+for name in "${TIERS[@]}"; do
+  list=$(cargo test -p cliffy-loadtest --release --test scale "$name" -- --exact --ignored --list 2>/dev/null | grep -c ": test$" || true)
+  if [ "${list:-0}" -ne 1 ]; then
+    echo "SELECTOR DRIFT: 'scale $name -- --exact --ignored' resolves to ${list:-0} tests (expected exactly 1)" >&2
     status=1
   else
-    echo "ok: '$sel' matches $list test(s)"
+    echo "ok: '$name -- --exact --ignored' matches exactly 1 test"
   fi
 done
 
+list=$(cargo test -p cliffy-loadtest --release --test scale -- --list 2>/dev/null | grep -c ": test$" || true)
+if [ "${list:-0}" -lt 1 ]; then
+  echo "VACUOUS SELECTOR: 'scale -- (non-ignored)' matches 0 tests" >&2
+  status=1
+else
+  echo "ok: 'scale -- (non-ignored)' matches $list test(s)"
+fi
+
 if [ "$status" -ne 0 ]; then
-  echo "One or more scale-test selectors select nothing — CI would run zero tests and pass." >&2
+  echo "Scale-test selector drift — CI would run the wrong tests or none." >&2
   exit 1
 fi
-echo "all scale selectors resolve to real tests"
+echo "all scale selectors resolve to exactly the tests CI runs"

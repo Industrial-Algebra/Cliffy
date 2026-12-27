@@ -94,9 +94,21 @@ All notable changes to Cliffy are documented here. Format follows
     `Verified`. A zero sample count panics at Cliffy's boundary, documented
     (`verify(0)` used to return a vacuously verified report).
   - `Vector::mv` is private; test code uses `as_multivector()`.
-- Adoption evidence: **343 nextest + 32 doctests green on the pinned
-  nightly AND stable (1.101.0)** (was 313 before the round-1 fixes; +30
-  tests), clippy `-D warnings --all-targets --all-features` both lanes,
+- **Fixed (author-found during round-1 triage, same class as F7):** the
+  rotor degeneracy guard was `norm < 1e-12`, which a non-finite norm falls
+  through. `(0, MAX, MAX, 0)` has norm `inf`; `rotor_consensus` divided by
+  it, got four zeros, and returned the **identity rotor** from an
+  observation carrying no rotation; the wasm ingress `observeRotor` recorded
+  the zero quaternion, and a NaN component would have poisoned the
+  consensus. One predicate, `RotorObservation::is_degenerate` (below the
+  floor **or not finite**), now gates the consensus, the result
+  normalization and the ingress (which refuses with its own message).
+  Ordinary inputs are bit-identical — the parity fixtures pin them.
+  Pre-existing on `develop`; the tsukoshi mirror carries the same hole
+  (BACKLOG).
+- Adoption evidence: **346 nextest + 32 doctests green on the pinned
+  nightly AND stable (1.101.0)** (was 313 before the round-1 fixes; +33
+  tests, plus one wasm-gated binding test for the CI browser suite), clippy `-D warnings --all-targets --all-features` both lanes,
   parity fixtures **byte-stable** (`f61c743…` / `5f224136…`), rustdoc 0
   warnings. The fixtures cover the wire path only; the bit-level changes
   above were measured with a differential harness against `develop` and

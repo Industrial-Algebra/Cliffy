@@ -226,7 +226,8 @@ impl ObservationSet {
     ///
     /// Returns a `JsValue` when `node_id` is not a valid UUID, `seq` is
     /// not a non-negative integer, or the quaternion is degenerate
-    /// (near-zero norm).
+    /// (norm below `1e-12`) or not normalizable (its norm is not finite —
+    /// components too large, or a non-finite component).
     #[wasm_bindgen(js_name = observeRotor)]
     pub fn observe_rotor(
         &mut self,
@@ -237,17 +238,7 @@ impl ObservationSet {
         y: f64,
         z: f64,
     ) -> Result<(), JsValue> {
-        let rotor = CoreRotorObservation { w, x, y, z };
-        let norm = rotor.norm();
-        if norm < 1e-12 {
-            return Err(JsValue::from_str("degenerate rotor: near-zero norm"));
-        }
-        let unit = CoreRotorObservation {
-            w: rotor.w / norm,
-            x: rotor.x / norm,
-            y: rotor.y / norm,
-            z: rotor.z / norm,
-        };
+        let unit = validate_rotor(w, x, y, z).map_err(JsValue::from_str)?;
         let observation = CoreObservation::new_rotor(parse_uuid(node_id)?, f64_to_seq(seq)?, unit);
         self.inner.insert(observation);
         Ok(())
@@ -336,6 +327,28 @@ fn f64_to_seq(seq: f64) -> Result<u64, JsValue> {
         .ok_or_else(|| JsValue::from_str(&format!("seq must be a non-negative integer, got {seq}")))
 }
 
+/// f64 quadruple → unit rotor observation, or the reason it is refused.
+///
+/// Finite components do not make a rotor normalizable: `(0, MAX, MAX, 0)`
+/// has norm `inf`, and dividing by it yields four zeros — which the ingress
+/// used to record. Pure — testable on non-wasm hosts.
+fn validate_rotor(w: f64, x: f64, y: f64, z: f64) -> Result<CoreRotorObservation, &'static str> {
+    let rotor = CoreRotorObservation { w, x, y, z };
+    let norm = rotor.norm();
+    if !norm.is_finite() {
+        return Err("non-normalizable rotor: norm is not finite");
+    }
+    if norm < 1e-12 {
+        return Err("degenerate rotor: near-zero norm");
+    }
+    Ok(CoreRotorObservation {
+        w: w / norm,
+        x: x / norm,
+        y: y / norm,
+        z: z / norm,
+    })
+}
+
 /// Generate a random UUID suitable for use as a node ID.
 #[wasm_bindgen(js_name = generateNodeId)]
 #[must_use]
@@ -371,6 +384,47 @@ mod tests {
         assert!(left.merge(&right));
         assert_eq!(left.len(), 2, "both first observations coexist");
         assert!((left.scalar_mean().unwrap() - 7.5).abs() < 1e-12);
+    }
+
+    #[test]
+    fn test_rotor_validation_is_pure() {
+        assert_eq!(
+            validate_rotor(0.0, f64::MAX, f64::MAX, 0.0).unwrap_err(),
+            "non-normalizable rotor: norm is not finite"
+        );
+        assert!(validate_rotor(f64::NAN, 0.0, 0.0, 1.0).is_err());
+        assert!(validate_rotor(0.0, f64::INFINITY, 0.0, 0.0).is_err());
+        // The floor is unchanged: below `1e-12` is degenerate, above it a
+        // small rotor is accepted and normalized.
+        assert_eq!(
+            validate_rotor(0.0, 1e-13, 0.0, 0.0).unwrap_err(),
+            "degenerate rotor: near-zero norm"
+        );
+        let unit = validate_rotor(0.0, 1e-11, 0.0, 0.0).expect("above the floor");
+        assert_eq!([unit.w, unit.x, unit.y, unit.z], [0.0, 1.0, 0.0, 0.0]);
+    }
+
+    // Finite components do not make a rotor normalizable. `(0, MAX, MAX,
+    // 0)` has norm `inf`: the `norm < 1e-12` check let it through, the
+    // division by `inf` produced four zeros, and a zero quaternion was
+    // inserted into the set. A NaN component was inserted as NaN. Both are
+    // refused at the wire now, and nothing is recorded.
+    #[cfg(target_arch = "wasm32")] // JsValue errors — runs under wasm-pack test
+    #[test]
+    fn observe_rotor_refuses_a_non_normalizable_rotor() {
+        let a = Uuid::new_v4().to_string();
+        let mut set = ObservationSet::new();
+        assert!(set
+            .observe_rotor(&a, 0.0, 0.0, f64::MAX, f64::MAX, 0.0)
+            .is_err());
+        assert!(set.observe_rotor(&a, 1.0, f64::NAN, 0.0, 0.0, 1.0).is_err());
+        assert!(set
+            .observe_rotor(&a, 2.0, 0.0, f64::INFINITY, 0.0, 0.0)
+            .is_err());
+        assert_eq!(set.len(), 0, "a refused rotor is never recorded");
+        set.observe_rotor(&a, 3.0, 0.0, 1e-11, 0.0, 0.0)
+            .expect("above the floor");
+        assert_eq!(set.len(), 1);
     }
 
     #[cfg(target_arch = "wasm32")] // js_sys::Array — runs under wasm-pack test

@@ -94,9 +94,30 @@ impl RotorObservation {
     }
 
     /// Euclidean norm.
+    ///
+    /// Computed as `sqrt(⟨q, q⟩)`: it overflows for components above
+    /// roughly `1e154` and underflows to `0` below roughly `1e-162`. The
+    /// parity fixtures pin this formula on ordinary inputs; the guards
+    /// built on it are in [`Self::is_degenerate`].
     #[must_use]
     pub fn norm(&self) -> f64 {
         self.dot(self).sqrt()
+    }
+
+    /// Whether a consumer that normalizes must skip this observation: its
+    /// norm is below the `1e-12` normalization floor, or is not finite.
+    ///
+    /// Finite components do not make a quaternion normalizable. `(0, MAX,
+    /// MAX, 0)` has norm `inf` — dividing by it yields four zeros, and the
+    /// consensus then returned the identity rotor from an observation that
+    /// carries no rotation. A NaN or infinite component gives a NaN norm
+    /// and would poison the consensus. The consensus, the wire ingress and
+    /// the result normalization all skip on this predicate — "degenerate:
+    /// skip, never fabricate".
+    #[must_use]
+    pub fn is_degenerate(&self) -> bool {
+        let norm = self.norm();
+        !norm.is_finite() || norm < 1e-12
     }
 
     /// Convert to an amari `Rotor<3,0,0>` for applying rotations.
@@ -603,6 +624,31 @@ mod tests {
             z: 0.0,
         };
         assert!(quarter_turn_x.to_amari_rotor().is_some());
+    }
+
+    // Finite components do not make a quaternion normalizable: the
+    // predicate that every normalizing consumer skips on is "norm below the
+    // floor OR not finite".
+    #[test]
+    fn is_degenerate_covers_the_floor_and_non_finite_norms() {
+        let q = |w: f64, x: f64, y: f64, z: f64| RotorObservation { w, x, y, z };
+        assert!(q(0.0, 0.0, 0.0, 0.0).is_degenerate());
+        assert!(q(1e-13, 0.0, 0.0, 0.0).is_degenerate());
+        assert!(
+            q(0.0, f64::MAX, f64::MAX, 0.0).is_degenerate(),
+            "norm overflows"
+        );
+        assert!(q(f64::NAN, 0.0, 0.0, 1.0).is_degenerate());
+        assert!(q(f64::INFINITY, 0.0, 0.0, 0.0).is_degenerate());
+        assert!(!q(1.0, 0.0, 0.0, 0.0).is_degenerate());
+        assert!(!q(0.0, 1e-11, 0.0, 0.0).is_degenerate());
+        assert!(!q(
+            std::f64::consts::FRAC_1_SQRT_2,
+            std::f64::consts::FRAC_1_SQRT_2,
+            0.0,
+            0.0
+        )
+        .is_degenerate());
     }
 
     #[test]

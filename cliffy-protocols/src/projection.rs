@@ -109,9 +109,11 @@ pub fn vector_mean(set: &ObservationSet) -> Option<VectorObservation> {
 /// unit quaternions (Markley et al. 2007). The result is sign-canonicalized
 /// (`w ≥ 0`) so equal sets produce bit-identical rotors on every replica.
 ///
-/// `None` when the set holds no usable rotor observations (none present, or
-/// all degenerate below the 1e-12 normalization floor — skipped, never
-/// fabricate).
+/// `None` when the set holds no usable rotor observations: none present,
+/// or all degenerate — below the 1e-12 normalization floor, or with a norm
+/// that is not finite ([`RotorObservation::is_degenerate`]). Skipped, never
+/// fabricated: `(0, MAX, MAX, 0)` has norm `inf`, and dividing by it used to
+/// turn such an observation into the identity rotor.
 ///
 /// # Weights
 ///
@@ -145,10 +147,10 @@ pub fn rotor_consensus_with_weights(
         let ObservationPayload::Rotor(rotor) = observation.payload else {
             continue;
         };
-        let norm = rotor.norm();
-        if norm < 1e-12 {
+        if rotor.is_degenerate() {
             continue; // degenerate: skip, never fabricate
         }
+        let norm = rotor.norm();
         let unit = RotorObservation {
             w: rotor.w / norm,
             x: rotor.x / norm,
@@ -188,10 +190,10 @@ pub fn rotor_consensus_with_weights(
         y: eigenvectors[2][dominant],
         z: eigenvectors[3][dominant],
     };
-    let norm = result.norm();
-    if norm < 1e-12 {
+    if result.is_degenerate() {
         return None;
     }
+    let norm = result.norm();
     result.w /= norm;
     result.x /= norm;
     result.y /= norm;
@@ -316,6 +318,33 @@ mod tests {
 
     use crate::observation::ObservationSet;
     use uuid::Uuid;
+
+    // "Degenerate: skip, never fabricate" — a finite component vector
+    // whose norm is not finite is degenerate too. `(0, MAX, MAX, 0)` has
+    // norm `inf`; dividing by it gave a zero quaternion and the consensus
+    // returned the identity rotor from an observation that carries none.
+    #[test]
+    fn consensus_skips_observations_whose_norm_is_not_finite() {
+        let overflowing = quat(0.0, f64::MAX, f64::MAX, 0.0);
+        let nan = quat(f64::NAN, 0.0, 0.0, 1.0);
+        assert!(rotor_consensus(&rotor_set(&[(1, overflowing)])).is_none());
+        assert!(rotor_consensus(&rotor_set(&[(1, nan)])).is_none());
+
+        let good = quat(
+            std::f64::consts::FRAC_1_SQRT_2,
+            std::f64::consts::FRAC_1_SQRT_2,
+            0.0,
+            0.0,
+        );
+        let expected = rotor_consensus(&rotor_set(&[(1, good)])).expect("one good rotor");
+        let mixed = rotor_consensus(&rotor_set(&[(1, good), (2, overflowing), (3, nan)]))
+            .expect("the good rotor survives");
+        assert_same_rotation(expected, mixed, "non-normalizable observations are skipped");
+        assert_eq!(
+            [mixed.w, mixed.x, mixed.y, mixed.z].map(f64::to_bits),
+            [expected.w, expected.x, expected.y, expected.z].map(f64::to_bits)
+        );
+    }
 
     fn rotor_set(observations: &[(u64, RotorObservation)]) -> ObservationSet {
         let id = Uuid::new_v4();

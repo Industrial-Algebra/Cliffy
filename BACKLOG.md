@@ -59,6 +59,7 @@ Work items organized by target release. See [ROADMAP.md](./ROADMAP.md) for full 
 
 ## v0.5.0 — Production Polish
 
+- [ ] **tsukoshi mirror of the rotor degeneracy guard.** `cliffy-tsukoshi/src/protocols/{projection,observation}.ts` still gate on `norm < 1e-12` only; a finite quaternion whose norm is `inf` (e.g. `(0, MAX, MAX, 0)`) divides to four zeros and the consensus fabricates the identity rotor, and a NaN component poisons it. Fixed in Rust in #366 (`RotorObservation::is_degenerate`, the wasm ingress `validate_rotor`); the TS mirror needs the same predicate and the same tests (`consensus_skips_observations_whose_norm_is_not_finite`).
 - [ ] Implement `initHtml()` integration / export `DOMProjection` from cliffy-wasm
 - [ ] Add TypeScript type definitions for `html.ts` (eliminate `any` casts)
 - [ ] Add cleanup for orphaned subscriptions (WeakRef-based disposal pattern)

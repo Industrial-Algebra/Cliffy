@@ -97,27 +97,78 @@ impl RotorObservation {
     ///
     /// Computed as `sqrt(⟨q, q⟩)`: it overflows for components above
     /// roughly `1e154` and underflows to `0` below roughly `1e-162`. The
-    /// parity fixtures pin this formula on ordinary inputs; the guards
-    /// built on it are in [`Self::is_degenerate`].
+    /// parity fixtures pin this formula on ordinary inputs; what consumers
+    /// normalize by is [`Self::as_unit`], which does not share those limits.
     #[must_use]
     pub fn norm(&self) -> f64 {
         self.dot(self).sqrt()
     }
 
-    /// Whether a consumer that normalizes must skip this observation: its
-    /// norm is below the `1e-12` normalization floor, or is not finite.
+    /// An observation whose true norm is below this carries no rotation a
+    /// consumer should use. The consensus contract's "degenerate" floor.
+    pub const NORMALIZATION_FLOOR: f64 = 1e-12;
+
+    /// This observation as a unit quaternion, or `None` when it carries no
+    /// rotation: the zero element, any non-finite component, or a true norm
+    /// below [`Self::NORMALIZATION_FLOOR`].
     ///
-    /// Finite components do not make a quaternion normalizable. `(0, MAX,
-    /// MAX, 0)` has norm `inf` — dividing by it yields four zeros, and the
-    /// consensus then returned the identity rotor from an observation that
-    /// carries no rotation. A NaN or infinite component gives a NaN norm
-    /// and would poison the consensus. The consensus, the wire ingress and
-    /// the result normalization all skip on this predicate — "degenerate:
-    /// skip, never fabricate".
+    /// A rotor observation is a quaternion *up to scale* — that is the
+    /// consensus's contract, and it normalizes — so a finite, nonzero
+    /// observation is a rotation whatever its magnitude. `(0, MAX, MAX, 0)`
+    /// is a 180° turn about `(1, 1, 0)`; the naive [`Self::norm`] overflows
+    /// to `inf` for it, and dividing by that produced four zeros, and then
+    /// the identity rotor. So: the ordinary path is kept bit-for-bit (the
+    /// parity fixtures pin it), and a norm that over- or underflows is
+    /// settled by the largest component instead. Every consumer that
+    /// normalizes a rotor observation goes through here — the consensus,
+    /// the result normalization, the conversion, the wire ingress, and the
+    /// tsukoshi mirror.
+    #[must_use]
+    pub fn as_unit(&self) -> Option<Self> {
+        if ![self.w, self.x, self.y, self.z]
+            .iter()
+            .all(|c| c.is_finite())
+        {
+            return None;
+        }
+        let norm = self.norm();
+        if norm.is_finite() && norm >= Self::NORMALIZATION_FLOOR {
+            return Some(self.scaled_by(norm));
+        }
+        // The naive norm is `0` (underflow) or `inf` (overflow). The largest
+        // component is a lower bound on the true norm: below the floor, the
+        // observation is degenerate; at or above it, rescale by it first —
+        // the scaled quaternion has components in `[-1, 1]`, one of them
+        // `±1`, and a norm in `[1, 2]` that neither over- nor underflows.
+        let largest = [self.w, self.x, self.y, self.z]
+            .iter()
+            .fold(0.0_f64, |m: f64, &c| m.max(c.abs()));
+        if largest < Self::NORMALIZATION_FLOOR {
+            return None;
+        }
+        let scaled = self.scaled_by(largest);
+        Some(scaled.scaled_by(scaled.norm()))
+    }
+
+    /// Whether this observation carries no rotation — the complement of
+    /// [`Self::as_unit`]. The consensus, the result normalization and the
+    /// wire ingress skip on it: "degenerate: skip, never fabricate".
     #[must_use]
     pub fn is_degenerate(&self) -> bool {
-        let norm = self.norm();
-        !norm.is_finite() || norm < 1e-12
+        self.as_unit().is_none()
+    }
+
+    fn scaled_by(&self, divisor: f64) -> Self {
+        Self {
+            w: self.w / divisor,
+            x: self.x / divisor,
+            y: self.y / divisor,
+            z: self.z / divisor,
+        }
+    }
+
+    fn axis_norm(&self) -> f64 {
+        self.x.hypot(self.y).hypot(self.z)
     }
 
     /// Convert to an amari `Rotor<3,0,0>` for applying rotations.
@@ -125,40 +176,29 @@ impl RotorObservation {
     /// Goes through axis–angle and amari's own `from_axis_angle`, so the
     /// result may differ from the exact coefficients by a few ulps — a
     /// deterministic function of the input, which is all the projection
-    /// contract requires. Near-identity observations (`|sin(θ/2)|` below
-    /// `1e-12`) map to the identity rotor.
+    /// contract requires. The half-angle comes from `atan2(‖axis‖, w)`,
+    /// which is accurate at every angle; `acos(w)` loses half its digits
+    /// near the identity.
     ///
-    /// `None` for an observation that is not a convertible rotor: a
-    /// non-finite component, or an axis that is not normalizable (its
-    /// length `inf`, or below `1e-12` while `|sin(θ/2)|` is not). The
-    /// conversion never fabricates a rotor — a caller that wants the former
-    /// identity fallback writes `.unwrap_or_else(Rotor::identity)`.
+    /// `None` exactly when [`Self::as_unit`] is `None` — the same
+    /// observation the consensus would skip. Everything else is a rotation:
+    /// a scaled identity is the identity, a `(0, MAX, MAX, 0)` is a 180°
+    /// turn. The conversion never fabricates a rotor.
     #[must_use]
     pub fn to_amari_rotor(&self) -> Option<Rotor<3, 0, 0>> {
-        if ![self.w, self.x, self.y, self.z]
-            .iter()
-            .all(|c| c.is_finite())
-        {
-            return None;
-        }
-        let w = self.w.clamp(-1.0, 1.0);
-        let half_angle = w.acos();
-        let sin_half = half_angle.sin();
-        if sin_half < 1e-12 {
+        let unit = self.as_unit()?;
+        let axis_norm = unit.axis_norm();
+        if axis_norm < 1e-12 {
+            // A unit quaternion with no axis is (±) the identity.
             return Some(Rotor::identity());
         }
-        let s = self.x.hypot(self.y).hypot(self.z);
-        if !s.is_finite() || s < 1e-12 {
-            return None;
-        }
-        // `scale = sin_half / s` is at most `1e12`, and `|x| <= s`, so the
-        // scaled axis is finite with magnitude `sin_half <= 1`.
-        let scale = sin_half / s;
-        Rotor::from_axis_angle(
-            &amari_core::Vector::from_components(self.x * scale, self.y * scale, self.z * scale),
-            2.0 * half_angle,
-        )
-        .ok()
+        let half_angle = axis_norm.atan2(unit.w);
+        let axis = amari_core::Vector::from_components(
+            unit.x / axis_norm,
+            unit.y / axis_norm,
+            unit.z / axis_norm,
+        );
+        Rotor::from_axis_angle(&axis, 2.0 * half_angle).ok()
     }
 }
 
@@ -590,65 +630,114 @@ mod tests {
         assert_eq!(keys, vec![(first, 0), (first, 9), (second, 1)]);
     }
 
-    // A malformed observation — a non-finite component, or an axis whose
-    // length overflows — has no rotor. The conversion says so (`None`)
-    // instead of fabricating the identity.
+    // `None` exactly when `as_unit` is `None` — what the consensus skips.
+    // Everything else is a rotation.
     #[test]
     fn non_finite_rotor_observation_has_no_rotor() {
-        let overflowing_axis = RotorObservation {
-            w: 0.0,
-            x: f64::MAX,
-            y: f64::MAX,
-            z: 0.0,
-        };
-        assert!(overflowing_axis.to_amari_rotor().is_none());
-        let nan = RotorObservation {
-            w: f64::NAN,
-            x: 0.0,
-            y: 0.0,
-            z: 1.0,
-        };
-        assert!(nan.to_amari_rotor().is_none());
-        let zero_axis = RotorObservation {
-            w: 0.0,
-            x: 0.0,
-            y: 0.0,
-            z: 0.0,
-        };
-        assert!(zero_axis.to_amari_rotor().is_none());
-        assert!(RotorObservation::identity().to_amari_rotor().is_some());
-        let quarter_turn_x = RotorObservation {
-            w: std::f64::consts::FRAC_1_SQRT_2,
-            x: std::f64::consts::FRAC_1_SQRT_2,
-            y: 0.0,
-            z: 0.0,
-        };
-        assert!(quarter_turn_x.to_amari_rotor().is_some());
-    }
-
-    // Finite components do not make a quaternion normalizable: the
-    // predicate that every normalizing consumer skips on is "norm below the
-    // floor OR not finite".
-    #[test]
-    fn is_degenerate_covers_the_floor_and_non_finite_norms() {
         let q = |w: f64, x: f64, y: f64, z: f64| RotorObservation { w, x, y, z };
-        assert!(q(0.0, 0.0, 0.0, 0.0).is_degenerate());
-        assert!(q(1e-13, 0.0, 0.0, 0.0).is_degenerate());
-        assert!(
-            q(0.0, f64::MAX, f64::MAX, 0.0).is_degenerate(),
-            "norm overflows"
-        );
-        assert!(q(f64::NAN, 0.0, 0.0, 1.0).is_degenerate());
-        assert!(q(f64::INFINITY, 0.0, 0.0, 0.0).is_degenerate());
-        assert!(!q(1.0, 0.0, 0.0, 0.0).is_degenerate());
-        assert!(!q(0.0, 1e-11, 0.0, 0.0).is_degenerate());
-        assert!(!q(
+        assert!(q(f64::NAN, 0.0, 0.0, 1.0).to_amari_rotor().is_none());
+        assert!(q(f64::INFINITY, 0.0, 0.0, 0.0).to_amari_rotor().is_none());
+        assert!(q(0.0, 0.0, 0.0, 0.0).to_amari_rotor().is_none());
+        assert!(q(0.0, 1e-200, 0.0, 0.0).to_amari_rotor().is_none());
+        assert!(RotorObservation::identity().to_amari_rotor().is_some());
+        let quarter_turn_x = q(
             std::f64::consts::FRAC_1_SQRT_2,
             std::f64::consts::FRAC_1_SQRT_2,
             0.0,
-            0.0
-        )
-        .is_degenerate());
+            0.0,
+        );
+        assert!(quarter_turn_x.to_amari_rotor().is_some());
+    }
+
+    fn assert_close(actual: [f64; 4], expected: [f64; 4], what: &str) {
+        for i in 0..4 {
+            assert!(
+                (actual[i] - expected[i]).abs()
+                    <= 2.0 * f64::EPSILON * expected[i].abs().max(1e-300),
+                "{what}: {actual:?} vs {expected:?}"
+            );
+        }
+    }
+
+    // The unit quaternion, robustly. Ordinary inputs take the parity-pinned
+    // path bit-for-bit; what makes the naive norm overflow or underflow is
+    // settled by the largest component.
+    #[test]
+    fn as_unit_is_the_ordinary_path_and_survives_the_norm_limits() {
+        let q = |w: f64, x: f64, y: f64, z: f64| RotorObservation { w, x, y, z };
+        let half = std::f64::consts::FRAC_1_SQRT_2;
+        // Ordinary: `c / norm`, exactly as the consensus computed it.
+        let ordinary = q(3.0, 4.0, 0.0, 0.0);
+        let n = ordinary.norm();
+        assert_eq!(
+            ordinary.as_unit().map(|u| [u.w, u.x, u.y, u.z]),
+            Some([3.0 / n, 4.0 / n, 0.0, 0.0])
+        );
+        // Overflow of the naive norm: a rotation, not garbage (to an ulp —
+        // `1 / sqrt(2)` divides to one ulp below the constant).
+        for large in [f64::MAX, 1e200, 1e160] {
+            let unit = q(0.0, large, large, 0.0).as_unit().expect("a rotation");
+            assert_close(
+                [unit.w, unit.x, unit.y, unit.z],
+                [0.0, half, half, 0.0],
+                "large scale",
+            );
+        }
+        // Underflow of the naive norm, true norm below the floor.
+        let tiny = q(0.0, 1e-200, 0.0, 0.0);
+        assert_eq!(tiny.norm(), 0.0);
+        assert!(
+            tiny.as_unit().is_none(),
+            "true norm 1e-200 is below the floor"
+        );
+        let small = q(0.0, 1e-11, 0.0, 0.0).as_unit().expect("above the floor");
+        assert_close(
+            [small.w, small.x, small.y, small.z],
+            [0.0, 1.0, 0.0, 0.0],
+            "small scale",
+        );
+        // Degenerate: zero, non-finite, below the floor — and not the
+        // large-scale observation, whose naive norm overflows.
+        for bad in [
+            q(0.0, 0.0, 0.0, 0.0),
+            q(1e-13, 0.0, 0.0, 0.0),
+            q(f64::NAN, 1.0, 0.0, 0.0),
+            q(1.0, f64::INFINITY, 0.0, 0.0),
+        ] {
+            assert!(bad.is_degenerate(), "{bad:?}");
+        }
+        assert!(!q(0.0, f64::MAX, f64::MAX, 0.0).is_degenerate());
+    }
+
+    // A rotor observation is a quaternion up to scale: the consensus
+    // normalizes, so a finite nonzero observation carries a rotation
+    // whatever its magnitude. The naive norm overflows above ~1e154, and
+    // round 2 first skipped those and then refused them; the reviewer's
+    // C8(b) asked which was right. Neither: normalize robustly, and let
+    // the conversion and the consensus agree on what the result is.
+    #[test]
+    fn large_scale_observations_are_rotations() {
+        let q = |w: f64, x: f64, y: f64, z: f64| RotorObservation { w, x, y, z };
+        let half = std::f64::consts::FRAC_1_SQRT_2;
+        let turn = q(0.0, f64::MAX, f64::MAX, 0.0).to_amari_rotor();
+        assert!(
+            turn.is_some(),
+            "a 180-degree turn about (1, 1, 0), at any scale"
+        );
+        let mut set = ObservationSet::new();
+        set.insert(Observation::new_rotor(
+            Uuid::nil(),
+            0,
+            q(0.0, f64::MAX, f64::MAX, 0.0),
+        ));
+        let consensus = crate::projection::rotor_consensus(&set).expect("a rotation, not a skip");
+        let d = consensus.dot(&q(0.0, half, half, 0.0));
+        assert!((d - 1.0).abs() < 1e-12, "consensus {consensus:?}");
+
+        // Consistency with the consensus, which normalizes: a scaled
+        // identity is the identity, not "axis-less".
+        assert!(q(0.5, 0.0, 0.0, 0.0).to_amari_rotor().is_some());
+        assert!(q(2.0, 0.0, 0.0, 0.0).to_amari_rotor().is_some());
     }
 
     #[test]

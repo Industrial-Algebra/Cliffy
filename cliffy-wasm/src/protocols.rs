@@ -329,24 +329,19 @@ fn f64_to_seq(seq: f64) -> Result<u64, JsValue> {
 
 /// f64 quadruple → unit rotor observation, or the reason it is refused.
 ///
-/// Finite components do not make a rotor normalizable: `(0, MAX, MAX, 0)`
-/// has norm `inf`, and dividing by it yields four zeros — which the ingress
-/// used to record. Pure — testable on non-wasm hosts.
+/// Refuses what `RotorObservation::is_degenerate` says carries no
+/// rotation: a non-finite component, the zero quaternion, or a true norm
+/// below the `1e-12` floor. A finite nonzero quaternion is a rotation at
+/// any scale and is normalized robustly — `(0, MAX, MAX, 0)` is a 180°
+/// turn, where dividing by its naive norm (`inf`) used to record four
+/// zeros. Pure — testable on non-wasm hosts.
 fn validate_rotor(w: f64, x: f64, y: f64, z: f64) -> Result<CoreRotorObservation, &'static str> {
-    let rotor = CoreRotorObservation { w, x, y, z };
-    let norm = rotor.norm();
-    if !norm.is_finite() {
-        return Err("non-normalizable rotor: norm is not finite");
+    if ![w, x, y, z].iter().all(|c| c.is_finite()) {
+        return Err("non-normalizable rotor: non-finite component");
     }
-    if norm < 1e-12 {
-        return Err("degenerate rotor: near-zero norm");
-    }
-    Ok(CoreRotorObservation {
-        w: w / norm,
-        x: x / norm,
-        y: y / norm,
-        z: z / norm,
-    })
+    CoreRotorObservation { w, x, y, z }
+        .as_unit()
+        .ok_or("degenerate rotor: zero, or norm below 1e-12")
 }
 
 /// Generate a random UUID suitable for use as a node ID.
@@ -396,46 +391,50 @@ mod tests {
 
     #[test]
     fn test_rotor_validation_is_pure() {
-        assert_eq!(
-            validate_rotor(0.0, f64::MAX, f64::MAX, 0.0).unwrap_err(),
-            "non-normalizable rotor: norm is not finite"
-        );
-        assert!(validate_rotor(f64::NAN, 0.0, 0.0, 1.0).is_err());
-        assert!(validate_rotor(0.0, f64::INFINITY, 0.0, 0.0).is_err());
-        // The floor is unchanged: below `1e-12` is degenerate, above it a
-        // small rotor is accepted and normalized.
-        assert_eq!(
-            validate_rotor(0.0, 1e-13, 0.0, 0.0).unwrap_err(),
-            "degenerate rotor: near-zero norm"
-        );
+        // A finite nonzero quaternion is a rotation at any scale.
+        let turn = validate_rotor(0.0, f64::MAX, f64::MAX, 0.0).expect("a 180-degree turn");
+        let half = std::f64::consts::FRAC_1_SQRT_2;
+        for got in [turn.x, turn.y] {
+            assert!((got - half).abs() <= 2.0 * f64::EPSILON, "{got} vs {half}");
+        }
+        assert_eq!([turn.w, turn.z], [0.0, 0.0]);
         let unit = validate_rotor(0.0, 1e-11, 0.0, 0.0).expect("above the floor");
         assert_eq!([unit.w, unit.x, unit.y, unit.z], [0.0, 1.0, 0.0, 0.0]);
+        // What carries no rotation is refused, each with its reason.
+        assert_eq!(
+            validate_rotor(f64::NAN, 0.0, 0.0, 1.0).unwrap_err(),
+            "non-normalizable rotor: non-finite component"
+        );
+        assert_eq!(
+            validate_rotor(0.0, f64::INFINITY, 0.0, 0.0).unwrap_err(),
+            "non-normalizable rotor: non-finite component"
+        );
+        assert_eq!(
+            validate_rotor(0.0, 0.0, 0.0, 0.0).unwrap_err(),
+            "degenerate rotor: zero, or norm below 1e-12"
+        );
+        assert_eq!(
+            validate_rotor(0.0, 1e-13, 0.0, 0.0).unwrap_err(),
+            "degenerate rotor: zero, or norm below 1e-12"
+        );
     }
 
-    // Finite components do not make a rotor normalizable. `(0, MAX, MAX,
-    // 0)` has norm `inf`: the `norm < 1e-12` check let it through, the
-    // division by `inf` produced four zeros, and a zero quaternion was
-    // inserted into the set. A NaN component was inserted as NaN. Both are
-    // refused at the wire now, and nothing is recorded.
-    // JsValue errors cannot be constructed off-wasm, so this one needs the
-    // browser — and it must be a `#[wasm_bindgen_test]`: the wasm-bindgen
-    // test runner never registers a plain `#[test]` (round 2, R2.9: this
-    // test did not run).
+    // The wire ingress refuses what carries no rotation (non-finite, zero,
+    // below the floor) and records nothing for it; a large-scale rotation is
+    // normalized, not turned into zeros.
     #[cfg(target_arch = "wasm32")]
     #[wasm_bindgen_test::wasm_bindgen_test]
     fn observe_rotor_refuses_a_non_normalizable_rotor() {
         let a = Uuid::new_v4().to_string();
         let mut set = ObservationSet::new();
-        assert!(set
-            .observe_rotor(&a, 0.0, 0.0, f64::MAX, f64::MAX, 0.0)
-            .is_err());
         assert!(set.observe_rotor(&a, 1.0, f64::NAN, 0.0, 0.0, 1.0).is_err());
         assert!(set
             .observe_rotor(&a, 2.0, 0.0, f64::INFINITY, 0.0, 0.0)
             .is_err());
+        assert!(set.observe_rotor(&a, 3.0, 0.0, 0.0, 0.0, 0.0).is_err());
         assert_eq!(set.len(), 0, "a refused rotor is never recorded");
-        set.observe_rotor(&a, 3.0, 0.0, 1e-11, 0.0, 0.0)
-            .expect("above the floor");
+        set.observe_rotor(&a, 0.0, 0.0, f64::MAX, f64::MAX, 0.0)
+            .expect("a 180-degree turn, at any scale");
         assert_eq!(set.len(), 1);
     }
 

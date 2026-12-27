@@ -110,10 +110,11 @@ pub fn vector_mean(set: &ObservationSet) -> Option<VectorObservation> {
 /// (`w ≥ 0`) so equal sets produce bit-identical rotors on every replica.
 ///
 /// `None` when the set holds no usable rotor observations: none present,
-/// or all degenerate — below the 1e-12 normalization floor, or with a norm
-/// that is not finite ([`RotorObservation::is_degenerate`]). Skipped, never
-/// fabricated: `(0, MAX, MAX, 0)` has norm `inf`, and dividing by it used to
-/// turn such an observation into the identity rotor.
+/// or all degenerate ([`RotorObservation::is_degenerate`]: zero,
+/// non-finite, or a true norm below the `1e-12` floor). Skipped, never
+/// fabricated. Observations are quaternions up to scale and are normalized
+/// robustly — `(0, MAX, MAX, 0)` is a 180° turn, where the naive norm
+/// overflows and used to turn it into the identity rotor.
 ///
 /// # Weights
 ///
@@ -147,15 +148,10 @@ pub fn rotor_consensus_with_weights(
         let ObservationPayload::Rotor(rotor) = observation.payload else {
             continue;
         };
-        if rotor.is_degenerate() {
-            continue; // degenerate: skip, never fabricate
-        }
-        let norm = rotor.norm();
-        let unit = RotorObservation {
-            w: rotor.w / norm,
-            x: rotor.x / norm,
-            y: rotor.y / norm,
-            z: rotor.z / norm,
+        // Degenerate — zero, non-finite, or below the normalization floor:
+        // skip, never fabricate. Anything else is a rotation, at any scale.
+        let Some(unit) = rotor.as_unit() else {
+            continue;
         };
         let reference = *reference.get_or_insert(unit);
         let aligned = if reference.dot(&unit) < 0.0 {
@@ -190,14 +186,7 @@ pub fn rotor_consensus_with_weights(
         y: eigenvectors[2][dominant],
         z: eigenvectors[3][dominant],
     };
-    if result.is_degenerate() {
-        return None;
-    }
-    let norm = result.norm();
-    result.w /= norm;
-    result.x /= norm;
-    result.y /= norm;
-    result.z /= norm;
+    result = result.as_unit()?;
     if result.w < 0.0 || (result.w == 0.0 && result.x + result.y + result.z < 0.0) {
         result = RotorObservation {
             w: -result.w,
@@ -319,16 +308,19 @@ mod tests {
     use crate::observation::ObservationSet;
     use uuid::Uuid;
 
-    // "Degenerate: skip, never fabricate" — a finite component vector
-    // whose norm is not finite is degenerate too. `(0, MAX, MAX, 0)` has
+    // "Degenerate: skip, never fabricate": what carries no rotation is
+    // skipped — a NaN component used to poison the eigen-mean. And a
+    // rotation at any scale is a rotation: `(0, MAX, MAX, 0)` has naive
     // norm `inf`; dividing by it gave a zero quaternion and the consensus
-    // returned the identity rotor from an observation that carries none.
+    // returned the identity rotor from an observation carrying a 180° turn.
     #[test]
-    fn consensus_skips_observations_whose_norm_is_not_finite() {
-        let overflowing = quat(0.0, f64::MAX, f64::MAX, 0.0);
+    fn consensus_skips_the_degenerate_and_normalizes_the_rest() {
         let nan = quat(f64::NAN, 0.0, 0.0, 1.0);
-        assert!(rotor_consensus(&rotor_set(&[(1, overflowing)])).is_none());
+        let infinite = quat(f64::INFINITY, 0.0, 0.0, 0.0);
+        let zero = quat(0.0, 0.0, 0.0, 0.0);
         assert!(rotor_consensus(&rotor_set(&[(1, nan)])).is_none());
+        assert!(rotor_consensus(&rotor_set(&[(1, infinite)])).is_none());
+        assert!(rotor_consensus(&rotor_set(&[(1, zero)])).is_none());
 
         let good = quat(
             std::f64::consts::FRAC_1_SQRT_2,
@@ -337,13 +329,32 @@ mod tests {
             0.0,
         );
         let expected = rotor_consensus(&rotor_set(&[(1, good)])).expect("one good rotor");
-        let mixed = rotor_consensus(&rotor_set(&[(1, good), (2, overflowing), (3, nan)]))
-            .expect("the good rotor survives");
-        assert_same_rotation(expected, mixed, "non-normalizable observations are skipped");
+        let untouched =
+            rotor_consensus(&rotor_set(&[(1, good), (2, nan), (3, infinite), (4, zero)]))
+                .expect("the good rotor survives");
+        assert_same_rotation(expected, untouched, "degenerate observations are skipped");
         assert_eq!(
-            [mixed.w, mixed.x, mixed.y, mixed.z].map(f64::to_bits),
+            [untouched.w, untouched.x, untouched.y, untouched.z].map(f64::to_bits),
             [expected.w, expected.x, expected.y, expected.z].map(f64::to_bits)
         );
+
+        // A 180-degree turn about (1, 1, 0)/sqrt(2), at MAX scale: alone it
+        // is itself; with the good rotor it is the Markley mean of the two.
+        let half = std::f64::consts::FRAC_1_SQRT_2;
+        let turn = quat(0.0, f64::MAX, f64::MAX, 0.0);
+        let alone = rotor_consensus(&rotor_set(&[(1, turn)])).expect("a rotation, not a skip");
+        assert_same_rotation(
+            alone,
+            quat(0.0, half, half, 0.0),
+            "MAX-scale 180-degree turn",
+        );
+        let mean = rotor_consensus(&rotor_set(&[(1, good), (2, turn)])).expect("two rotations");
+        let with_good = mean.dot(&good);
+        let with_turn = mean.dot(&quat(0.0, half, half, 0.0));
+        // cos(30°): the two observations are 60° apart in quaternion space.
+        let cos_30 = 0.866_025_403_784_438_6;
+        assert!((with_good - cos_30).abs() < 1e-9, "{with_good}");
+        assert!((with_turn - cos_30).abs() < 1e-9, "{with_turn}");
     }
 
     fn rotor_set(observations: &[(u64, RotorObservation)]) -> ObservationSet {

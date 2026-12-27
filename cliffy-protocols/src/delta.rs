@@ -230,11 +230,12 @@ pub fn compute_delta(from: &GA3, to: &GA3) -> GA3 {
     to - from
 }
 
+/// Reconstruction tolerance, relative to the target's scale.
+///
 /// How far, as a fraction of the target's largest coefficient, a
 /// reconstruction may sit from the target and still count as
-/// reconstructing it.
-///
-/// The anchors, measured: an encoding that works lands within ~1e-15
+/// reconstructing it. The anchors, measured: an encoding that works lands
+/// within ~1e-15
 /// relative (a few ulp through log/exp); the loosest accepted case seen is
 /// `1e300 -> 1` at 2.4e-14 (107 ulp of 1.0); the nearest rejected case is
 /// 1.6e-5. 1e-10 sits four decades above the worst acceptance and five
@@ -242,11 +243,13 @@ pub fn compute_delta(from: &GA3, to: &GA3) -> GA3 {
 pub const FIDELITY_TOLERANCE: f64 = 1e-10;
 
 /// The compressed (log-space) transform taking `from` towards `to`, when
-/// that form is computable: both norms finite and `from` nonzero, the
-/// scalar `ln(‖to‖) - ln(‖from‖)` finite (a difference, not a ratio — the
+/// that form is computable.
+///
+/// Computable when both norms are finite and `from` is nonzero, the scalar
+/// `ln(‖to‖) - ln(‖from‖)` is finite (a difference, not a ratio — the
 /// ratio goes subnormal below `1e-308` and loses precision), and its
-/// exponential a normal, finite factor. Whether this is the right encoding
-/// for the pair is [`StateDelta::between`]'s decision.
+/// exponential is a normal, finite factor. Whether this is the right
+/// encoding for the pair is [`StateDelta::between`]'s decision.
 #[must_use]
 pub fn compressed_transform(from: &GA3, to: &GA3) -> Option<GA3> {
     compressed_reconstruction(from, to).map(|(transform, _)| transform)
@@ -566,28 +569,23 @@ mod tests {
                 Ok(delta) if delta.encoding == DeltaEncoding::Additive => Additive,
                 Ok(_) => Compressed,
             };
-            assert_eq!(got, *expected, "encoding for {from:?} -> {to:?}",);
+            assert_eq!(got, *expected, "encoding for {from:?} -> {to:?}");
             let mut state = from.clone();
             let before = bits(&state);
-            match built
-                .map_err(|e| e)
-                .and_then(|delta| apply_delta(&mut state, &delta))
-            {
-                Ok(()) => {
-                    let scale = max_abs(to);
-                    let err = deviation(&state, to);
-                    assert!(
-                        all_finite(&state) && err <= FIDELITY_TOLERANCE * scale,
-                        "{:?} -> {:?}: reconstructed {:?} (deviation {err:e}, scale {scale:e})",
-                        from.scalar_part(),
-                        to.scalar_part(),
-                        state.scalar_part()
-                    );
-                }
-                Err(_) => {
-                    assert_eq!(got, Refused, "a built delta never fails to apply");
-                    assert_eq!(bits(&state), before, "state untouched on refusal");
-                }
+            let applied = built.and_then(|delta| apply_delta(&mut state, &delta));
+            if applied.is_ok() {
+                let scale = max_abs(to);
+                let err = deviation(&state, to);
+                assert!(
+                    all_finite(&state) && err <= FIDELITY_TOLERANCE * scale,
+                    "{:?} -> {:?}: reconstructed {:?} (deviation {err:e}, scale {scale:e})",
+                    from.scalar_part(),
+                    to.scalar_part(),
+                    state.scalar_part()
+                );
+            } else {
+                assert_eq!(got, Refused, "a built delta never fails to apply");
+                assert_eq!(bits(&state), before, "state untouched on refusal");
             }
         }
     }

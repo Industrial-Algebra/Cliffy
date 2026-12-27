@@ -197,7 +197,7 @@ impl MemoryStore {
     /// The [`DeltaApplyError`] raised by the first recorded delta that
     /// fails to apply.
     pub fn get_current_state(&self) -> Result<Option<GA3>, DeltaApplyError> {
-        self.replay(self.snapshots.last(), self.operations.iter())
+        Self::replay(self.snapshots.last(), self.operations.iter())
     }
 
     /// Replay `ops` on top of `snapshot` — the state according to a log.
@@ -205,7 +205,6 @@ impl MemoryStore {
     /// clock is applied, in order; the others are recorded but not part of
     /// the state. `None` without a snapshot.
     fn replay<'a>(
-        &self,
         snapshot: Option<&Snapshot>,
         ops: impl Iterator<Item = &'a StoredOperation>,
     ) -> Result<Option<GA3>, DeltaApplyError> {
@@ -223,7 +222,7 @@ impl MemoryStore {
 
     /// The state according to the whole log.
     fn replayed_state(&self) -> Result<Option<GA3>, DeltaApplyError> {
-        self.replay(self.snapshots.last(), self.operations.iter())
+        Self::replay(self.snapshots.last(), self.operations.iter())
     }
 
     /// Prune old snapshots beyond `max_snapshots`.
@@ -304,7 +303,7 @@ impl GeometricStore for MemoryStore {
         let base = self.snapshots.last().cloned()?;
         // The state according to the log. A log that does not replay is not
         // compactable: nothing is dropped, and `None` says so.
-        let state = self.replay(Some(&base), self.operations.iter()).ok()??;
+        let state = Self::replay(Some(&base), self.operations.iter()).ok()??;
         // The snapshot's clock covers exactly what it subsumes.
         let mut clock = base.clock.clone();
         for op in &self.operations {

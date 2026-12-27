@@ -15,35 +15,98 @@ All notable changes to Cliffy are documented here. Format follows
   Cliffy's adoption, by site:
   - `Multivector::magnitude()` → `coefficient_norm()` everywhere (the
     audit's vocabulary: the coefficient L2 norm is signature-independent
-    and is NOT the signed metric quadratic form). `GeometricState::magnitude()`
-    is retained as a `#[deprecated]` alias for one release cycle.
+    and is NOT the signed metric quadratic form). **Not a pure rename in
+    value:** 0.24.1's `magnitude` computed `sqrt(|⟨A rev(A)⟩₀|)` with
+    operand pruning; 0.25.0's `coefficient_norm` is a scaled coefficient
+    L2. On ordinary inputs they differ by up to one ulp in either direction
+    (‖(1,2,3)‖: `…3f49` → `…3f48`), and typed-rotor, observation→rotor and
+    delta applications shift bits accordingly (a differential harness
+    against `develop`: 7 of 36 rotor, 18 of 36 observation and 9 of 14
+    delta cases changed). The parity *fixtures* stayed byte-stable because
+    their inputs lie where both agree. `GeometricState::magnitude()` is a
+    real `#[deprecated]` alias for one release cycle — **Rust only**: the
+    wasm export keeps the JS name `magnitude()` and delegates to
+    `coefficient_norm()`.
   - `Multivector::normalize()` removed upstream (CORE-07: it divided by the
     indefinite metric norm and pruned at 1e-14, scale-dependently). Each
-    Cliffy site now normalizes explicitly by coefficient norm with its
-    policy stated: `GeometricState::normalize` (None for exact zero, no
-    tolerance), `Rotor::normalize` (identity for zero), `reflection` uses the
-    typed `Vector::normalize` (positive-square only — the right gate for a
-    plane normal), generators/physics gain a local `unit_coefficient` /
-    `unit_or_zero` helper preserving the former zero-stays-zero policy.
+    Cliffy site normalizes explicitly by coefficient norm, its policy
+    stated, through one robust primitive —
+    `cliffy_core::unit_coefficient_norm` (divide by the largest
+    coefficient, then by the bounded norm). The one-step
+    `mv * (1.0 / norm)` overflowed to NaN/inf for the smallest subnormals
+    and collapsed `(MAX, MAX, 0)` to zero. Policies: `GeometricState::
+    normalize` (`None` for the zero element and for non-finite input; no
+    tolerance), `Rotor::normalize` (identity), `reflection` (the normal is
+    rescaled before amari's typed `Vector::normalize`, whose naive metric
+    square lost the unit normal at `2e-162`; a zero or non-finite normal
+    falls back to the e1-plane — pre-existing, now tested), physics
+    `unit_or_zero` (zero); the generators keep a local helper behind their
+    own `> 0.1` guards.
+  - **`cliffy-alive` behaviour changes, stated:** the connection spring has
+    an explicit dead zone, `MIN_SEPARATION = 1e-14` — cells closer than
+    that exert no spring force. It used to be a side effect of the
+    algebra's prune; with the prune gone the same separation gave a
+    full-strength spring between cells at each other's position. The
+    velocity limit is now enforced for tiny velocities the prune used to
+    skip, and colliding coincident cells separate along the unit direction
+    of their displacement instead of staying stuck.
   - Fallible rotor API: `Rotor::{from_bivector, from_axis_angle,
-    to_rotation_matrix, apply_to_vector}` and `Multivector::exp()` now
-    return `Result`. Non-test sites unwrap with the reason stated (guards
-    exclude the failure modes); `delta.rs`'s compressed-delta path falls
-    back to ADDITIVE application when `exp` fails rather than dropping the
-    update; test fixtures `.expect()`.
-  - `amari-flynn`: `verify_probability_bound` → `verify_violation_bound`
-    (audit F1: the old name hid which frame the bound referred to; Cliffy's
-    predicate is true on failure, so the violation frame is the intended
-    one — semantic-preserving). `verify_with_monte_carlo` now REQUIRES the
-    hold predicate; 0.24.1 hard-coded `|| true`, which made
-    `verify_with_smt`'s SMT cross-check **vacuous**. It now supplies the
-    invariant's own check — a value-oracle upgrade, not just a port.
+    to_rotation_matrix, apply_to_vector}` and `Multivector::exp()` return
+    `Result`; test fixtures `.expect()`.
+    `RotorObservation::to_amari_rotor` returns `Option` — `None` for a
+    non-finite or non-normalizable observation rather than a fabricated
+    identity rotor (used by tests and conversions only; the projection path
+    works on plain quaternion components). `cliffy_core::Rotor::
+    to_amari_rotor` guards a non-finite plane or angle explicitly and
+    documents its identity fallback: `Rotor` accepts arbitrary `GA3`
+    without validating rotor structure, so that fallback is a sanitize,
+    not an excluded case.
+  - **`delta.rs` repaired** (round-1 review, P1). The untagged
+    `compute_delta_compressed` returned an additive difference tagged
+    `Compressed` for near-zero states — so `0 → 2` stayed `0` — and
+    overflowed for large ratios; the `exp` fallback this PR first added
+    then *added a log-space payload to the state* (`1e-9 → exp(710)·1e-9`
+    came back as `710.000000001`). Now `StateDelta::between` chooses the
+    encoding while both states are in hand — the one that reconstructs the
+    target more faithfully, additive winning ties; compressed is taken only
+    where it beats additive, the cancellation cases (`1 → 1e-20`, whose
+    additive delta is `-1.0`). `apply_delta` and `DeltaBatch::apply_to`
+    return `Result` and never mutate on failure;
+    `GeometricStore::append_operation` refuses an inapplicable delta before
+    recording anything; `get_current_state` / `recover_state` report a
+    failing replay instead of hiding it. `Compressed` has the **same
+    payload size** as `Additive` and is kept for parity with tsukoshi's
+    `DeltaEncoding`; that mirror carries the same defect and is a
+    follow-up.
+  - `amari-flynn`: `verify_probability_bound` → `verify_violation_bound`.
+    What is preserved is the **frame** — the predicate is true on failure,
+    the comparison direction is the same. The estimator is not: 0.25
+    returns a different, tighter interval and can reach a different verdict
+    on the same samples (1,000 clean samples at bound 0.05: 0.24.1
+    `Inconclusive`, upper 0.0774; 0.25 `Verified`, upper 0.0429).
+    `verify_with_monte_carlo` now REQUIRES the hold predicate (0.24.1
+    hard-coded `|| true`, which made the cross-check vacuous). The
+    cross-check samples the invariant's own check against its declared
+    bound; it does **not** solve the exported SMT text, which encodes the
+    bound, not the check. `RareInvariant::verify_with_smt` no longer
+    routes through the Hoeffding obligation's Monte Carlo path, which
+    ignores the predicate and called an always-failing invariant
+    `Verified`. A zero sample count panics at Cliffy's boundary, documented
+    (`verify(0)` used to return a vacuously verified report).
   - `Vector::mv` is private; test code uses `as_multivector()`.
-- Adoption evidence (the "silent class" the plan named): **313 nextest +
-  32 doctests green on nightly AND stable**, clippy `-D warnings` both
-  lanes, parity fixtures **byte-stable** under the remediated substrate,
-  rustdoc 0 warnings. No bit-shift observed in any Cliffy-exercised path —
-  Cliffy's GA3-Euclidean usage sits inside the corrected domains.
+- Adoption evidence: **343 nextest + 32 doctests green on the pinned
+  nightly AND stable (1.101.0)** (was 313 before the round-1 fixes; +30
+  tests), clippy `-D warnings --all-targets --all-features` both lanes,
+  parity fixtures **byte-stable** (`f61c743…` / `5f224136…`), rustdoc 0
+  warnings. The fixtures cover the wire path only; the bit-level changes
+  above were measured with a differential harness against `develop` and
+  are expected consequences of the scaled L2, the pruning removal and the
+  corrected exponential — documented here, not denied.
+- Stable-lane lint repairs required by clippy 1.101.0 on code this change
+  does not otherwise touch (behaviour-identical): `ui_organism.rs` index
+  loops iterate the grid directly (`needless_range_loop`), the
+  `propagation` bench moves its tick counter into the subscription
+  (`redundant_clone`), and the `#[deprecated]` alias states `since`.
 
 ### Removed (breaking — Phase 2 WS0, the salvage reaches tsukoshi)
 

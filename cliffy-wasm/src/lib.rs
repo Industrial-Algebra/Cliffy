@@ -1457,7 +1457,11 @@ impl GeometricState {
         vec![x, y, z]
     }
 
-    /// Get the magnitude (length) of the state.
+    /// Get the magnitude (length) of the state: the coefficient L2 norm.
+    ///
+    /// The JS name `magnitude()` is kept. The Rust method of the same name
+    /// (`GeometricState::magnitude`) is deprecated in favour of
+    /// `coefficient_norm()`; from JS this is the one accessor either way.
     #[wasm_bindgen]
     #[must_use]
     pub fn magnitude(&self) -> f64 {

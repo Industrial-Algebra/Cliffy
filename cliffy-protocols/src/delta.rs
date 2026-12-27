@@ -9,7 +9,9 @@
 //! # Key Concepts
 //!
 //! - **Delta**: The minimal transformation to go from one state to another
-//! - **Compression**: Represent deltas in log space for smaller payloads
+//! - **Encoding**: `Additive` (the difference), or `Compressed` (a scalar
+//!   factor in log space) where the difference cancels — see
+//!   [`StateDelta::between`] for which is chosen and when a pair is refused
 //! - **Batching**: Combine multiple deltas into single compound transformations
 //!
 //! # Example
@@ -66,13 +68,15 @@ pub enum DeltaEncoding {
     /// Multiplicative (sandwich) delta: result = delta * state * reverse(delta)
     Multiplicative,
     /// Compressed log-space: result = exp(delta) * state, where `delta` is
-    /// the scalar `ln(‖to‖ / ‖from‖)`.
+    /// the scalar `ln(‖to‖) - ln(‖from‖)`.
     ///
-    /// Only ever exact when `to` is a non-negative scalar multiple of
-    /// `from`. It has the SAME serialized size as `Additive` (one GA3); it
-    /// is kept for parity with tsukoshi's `DeltaEncoding`, and
-    /// [`StateDelta::between`] selects it only when it reproduces the
-    /// target bit-for-bit.
+    /// A pure rescale: faithful only when `to` is a non-negative scalar
+    /// multiple of `from`, to within a few ulps through the log/exp round
+    /// trip (never bit-exact in general: `1 -> 1e-20` reconstructs five
+    /// ulps off). It has the SAME serialized size as `Additive` (one GA3).
+    /// It is kept for parity with tsukoshi's `DeltaEncoding`, and
+    /// [`StateDelta::between`] selects it only where the additive form
+    /// cancels — `1e-11 -> 1e-20` — and this form reconstructs the target.
     Compressed,
 }
 
@@ -114,9 +118,10 @@ impl StateDelta {
     /// Create a compressed (log-space) delta by hand.
     ///
     /// The result may be inapplicable to every state ([`apply_delta`]
-    /// refuses it rather than substituting another operation). Prefer
-    /// [`StateDelta::between`], which never selects this encoding unless it
-    /// is exact.
+    /// refuses it rather than substituting another operation: the factor
+    /// `exp(transform)` must be a normal, finite scalar). Prefer
+    /// [`StateDelta::between`], which selects this encoding only where it
+    /// reconstructs the target.
     #[must_use]
     pub const fn compressed(
         transform: GA3,
@@ -133,61 +138,69 @@ impl StateDelta {
         }
     }
 
-    /// The delta from `from` to `to`, with its encoding chosen while both
-    /// states are in hand: the one that reconstructs `to` more faithfully.
+    /// The delta from `from` to `to`, in whichever encoding reconstructs
+    /// `to` — or an error when neither can.
     ///
-    /// Fidelity is the largest coefficient-wise deviation of the
-    /// reconstructed state from `to`. `Additive` wins ties — it is the
-    /// total, simpler form. In practice:
+    /// An encoding *reconstructs* `to` when applying it to `from` gives
+    /// every coefficient of `to` to within [`FIDELITY_TOLERANCE`] of the
+    /// target's largest coefficient. Both candidates are tried while the
+    /// two states are in hand:
     ///
-    /// - `Additive` is exact whenever `to - from` is representable and
-    ///   `from + (to - from)` does not round (by Sterbenz, whenever the two
-    ///   are within a factor of two), and is chosen then.
-    /// - It can also lose everything: under cancellation the additive delta
-    ///   of `1.0 -> 1e-20` is `-1.0`, which reconstructs `0.0`.
-    /// - `Compressed` is near-exact whenever `to` is a non-negative scalar
-    ///   multiple of `from` (a few ulps through the log/exp round trip; exact
-    ///   for `1.0 -> 2.0`), and is chosen only where it beats the additive
-    ///   form — the cancellation cases.
+    /// - `Additive` is exact whenever `to - from` does not overflow and
+    ///   `from + (to - from)` does not cancel, and is chosen then.
+    /// - Under cancellation it loses the target entirely — the additive
+    ///   delta of `1.0 -> 1e-20` is `-1.0`, which reconstructs `0.0`.
+    /// - `Compressed` is a pure rescale, so it is faithful exactly when
+    ///   `to` is a scalar multiple of `from`, to a few ulps; it is chosen
+    ///   only when the additive form does not reconstruct.
+    /// - Neither does when the transition changes direction under
+    ///   cancellation (`(1, 1) -> (1e-20, 0)`), overflows (`MAX -> -MAX`),
+    ///   or needs a factor too small to be an `f64` (`1e300 -> 1e-26`).
+    ///   Those pairs are refused — a delta is never emitted that
+    ///   reconstructs something else.
     ///
-    /// A delta built here is always applicable ([`apply_delta`] cannot fail
-    /// on it).
-    #[must_use]
+    /// # Errors
+    ///
+    /// [`DeltaApplyError::Unrepresentable`] when neither encoding
+    /// reconstructs `to`, or when either state has a non-finite
+    /// coefficient.
     pub fn between(
         from: &GA3,
         to: &GA3,
         from_clock: VectorClock,
         to_clock: VectorClock,
         source_node: Uuid,
-    ) -> Self {
+    ) -> Result<Self, DeltaApplyError> {
+        if !all_finite(from) || !all_finite(to) {
+            return Err(DeltaApplyError::Unrepresentable);
+        }
+        let tolerance = FIDELITY_TOLERANCE * max_abs(to);
         let additive = to - from;
-        let additive_deviation = deviation(&(from + &additive), to);
+        if all_finite(&additive) && deviation(&(from + &additive), to) <= tolerance {
+            return Ok(Self::additive(additive, from_clock, to_clock, source_node));
+        }
         match compressed_reconstruction(from, to) {
-            Some((transform, reconstructed))
-                if deviation(&reconstructed, to) < additive_deviation =>
-            {
-                Self::compressed(transform, from_clock, to_clock, source_node)
-            }
-            _ => Self::additive(additive, from_clock, to_clock, source_node),
+            Some((transform, reconstructed)) if deviation(&reconstructed, to) <= tolerance => Ok(
+                Self::compressed(transform, from_clock, to_clock, source_node),
+            ),
+            _ => Err(DeltaApplyError::Unrepresentable),
         }
     }
 
     /// Check that this delta's transform is applicable to any state: the
     /// state-independent part of [`apply_delta`]'s contract. A compressed
-    /// transform must have a finite exponential.
+    /// transform must have a usable exponential — finite, and a normal
+    /// scalar, so that it is a factor without loss. `exp(-750)` is `0.0`
+    /// in `f64` and `exp(-745)` a two-bit subnormal; applying either
+    /// silently rescaled a state to `0.0` or to a quarter of its value.
     ///
     /// # Errors
-    /// [`DeltaApplyError::CompressedExpFailed`] for a compressed delta
-    /// whose exponential does not exist.
+    ///
+    /// [`DeltaApplyError::CompressedExpFailed`] for a compressed delta whose
+    /// exponential is not a usable factor.
     pub fn check_transform(&self) -> Result<(), DeltaApplyError> {
-        if self.encoding == DeltaEncoding::Compressed {
-            let exp = self
-                .transform
-                .exp()
-                .map_err(|_| DeltaApplyError::CompressedExpFailed)?;
-            if !all_finite(&exp) {
-                return Err(DeltaApplyError::NonFiniteResult);
-            }
+        if self.encoding == DeltaEncoding::Compressed && !compressed_factor(&self.transform) {
+            return Err(DeltaApplyError::CompressedExpFailed);
         }
         Ok(())
     }
@@ -207,22 +220,33 @@ impl StateDelta {
     }
 }
 
-/// Compute the delta between two states.
+/// Compute the raw additive difference between two states.
 ///
-/// Returns an additive delta by default. Use `compute_delta_compressed`
-/// for log-space representation.
+/// For a [`StateDelta`] with its encoding chosen — and refused when
+/// neither encoding can represent the transition — use
+/// [`StateDelta::between`].
 #[must_use]
 pub fn compute_delta(from: &GA3, to: &GA3) -> GA3 {
     to - from
 }
 
-/// The compressed (log-space) transform taking `from` towards `to`, when
-/// that form is computable.
+/// How far, as a fraction of the target's largest coefficient, a
+/// reconstruction may sit from the target and still count as
+/// reconstructing it.
 ///
-/// `Some` only if `‖from‖ >= 1e-10` (a conservative gate, as before), the
-/// scalar `ln(‖to‖ / ‖from‖)` is finite, and `exp(transform) * from` is
-/// finite. Whether this is the right encoding for the pair is
-/// [`StateDelta::between`]'s decision — it compares the two reconstructions.
+/// The anchors, measured: an encoding that works lands within ~1e-15
+/// relative (a few ulp through log/exp); the loosest accepted case seen is
+/// `1e300 -> 1` at 2.4e-14 (107 ulp of 1.0); the nearest rejected case is
+/// 1.6e-5. 1e-10 sits four decades above the worst acceptance and five
+/// below the nearest rejection.
+pub const FIDELITY_TOLERANCE: f64 = 1e-10;
+
+/// The compressed (log-space) transform taking `from` towards `to`, when
+/// that form is computable: both norms finite and `from` nonzero, the
+/// scalar `ln(‖to‖) - ln(‖from‖)` finite (a difference, not a ratio — the
+/// ratio goes subnormal below `1e-308` and loses precision), and its
+/// exponential a normal, finite factor. Whether this is the right encoding
+/// for the pair is [`StateDelta::between`]'s decision.
 #[must_use]
 pub fn compressed_transform(from: &GA3, to: &GA3) -> Option<GA3> {
     compressed_reconstruction(from, to).map(|(transform, _)| transform)
@@ -231,51 +255,88 @@ pub fn compressed_transform(from: &GA3, to: &GA3) -> Option<GA3> {
 /// The compressed transform, with what it reconstructs, when computable.
 fn compressed_reconstruction(from: &GA3, to: &GA3) -> Option<(GA3, GA3)> {
     let from_mag = from.coefficient_norm();
-    if !from_mag.is_finite() || from_mag < 1e-10 {
-        // Below the gate — or not finite.
+    let to_mag = to.coefficient_norm();
+    if !from_mag.is_finite() || from_mag == 0.0 || !to_mag.is_finite() {
         return None;
     }
-    let log_ratio = (to.coefficient_norm() / from_mag).ln();
+    let log_ratio = to_mag.ln() - from_mag.ln();
     if !log_ratio.is_finite() {
         return None;
     }
     let transform = GA3::scalar(log_ratio);
+    if !compressed_factor(&transform) {
+        return None;
+    }
     let reconstructed = transform.exp().ok()?.geometric_product(from);
     all_finite(&reconstructed).then_some((transform, reconstructed))
 }
 
+/// Whether `exp(transform)` is a factor that can be applied without loss:
+/// it exists, every coefficient is finite, none is subnormal, and the
+/// scalar part is a normal number — the one that underflows to `0.0` for a
+/// large negative transform.
+fn compressed_factor(transform: &GA3) -> bool {
+    let Ok(exp) = transform.exp() else {
+        return false;
+    };
+    all_finite(&exp)
+        && exp.scalar_part().is_normal()
+        && (0..8).all(|i| {
+            let c = exp.get(i);
+            c == 0.0 || c.is_normal()
+        })
+}
+
 /// Largest coefficient-wise deviation of `reconstruction` from `to`.
-/// Zero exactly when they agree (the sign of a zero aside); a NaN
-/// deviation never compares less than a finite one, so a non-finite
-/// reconstruction can only lose.
 fn deviation(reconstruction: &GA3, to: &GA3) -> f64 {
     (0..8)
         .map(|index| (reconstruction.get(index) - to.get(index)).abs())
         .fold(0.0, f64::max)
 }
 
+/// Largest absolute coefficient.
+fn max_abs(mv: &GA3) -> f64 {
+    (0..8).map(|index| mv.get(index).abs()).fold(0.0, f64::max)
+}
+
 fn all_finite(mv: &GA3) -> bool {
     (0..8).all(|index| mv.get(index).is_finite())
 }
 
-/// A delta that could not be applied. The state is left untouched.
+/// A delta that could not be built, or not applied. The state is left
+/// untouched.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeltaApplyError {
-    /// A compressed (log-space) transform whose exponential does not exist
-    /// as a finite multivector — amari-core reports non-convergence or a
-    /// non-finite result (the scalar `710` overflows). Adding the payload
+    /// A compressed (log-space) transform whose exponential is not a usable
+    /// factor: amari-core reports non-convergence or a non-finite result
+    /// (the scalar `710` overflows), or it underflows — `exp(-750)` is
+    /// `0.0` in `f64`, `exp(-745)` a two-bit subnormal. Adding the payload
     /// to the state instead is not any delta semantics, so the delta is
     /// refused rather than reinterpreted.
     CompressedExpFailed,
-    /// Applying the delta produced a non-finite state.
+    /// Applying the delta produced a non-finite state (an additive delta
+    /// whose sum overflows, for instance).
     NonFiniteResult,
+    /// [`StateDelta::between`]: neither encoding reconstructs the target,
+    /// or a state has a non-finite coefficient.
+    Unrepresentable,
+    /// [`GeometricStore::append_operation`](crate::storage::GeometricStore::append_operation):
+    /// the store holds no snapshot, so
+    /// there is no state to apply the delta against. It is not recorded.
+    NoState,
 }
 
 impl std::fmt::Display for DeltaApplyError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::CompressedExpFailed => write!(f, "compressed delta has no finite exponential"),
+            Self::CompressedExpFailed => {
+                write!(f, "compressed delta has no usable exponential")
+            }
             Self::NonFiniteResult => write!(f, "delta application produced a non-finite state"),
+            Self::Unrepresentable => {
+                write!(f, "no delta encoding represents this state transition")
+            }
+            Self::NoState => write!(f, "the store holds no snapshot to apply the delta against"),
         }
     }
 }
@@ -285,46 +346,45 @@ impl std::error::Error for DeltaApplyError {}
 /// Apply a delta to a state, modifying it in place.
 ///
 /// Returns [`DeltaApplyError`] and leaves `state` untouched when the delta
-/// cannot be applied. `Additive` and `Multiplicative` deltas are total (a
-/// non-finite input propagates, as before). A `Compressed` delta is applied
-/// only if `exp(transform)` exists and the result is finite; there is no
-/// fallback to another operation. Deltas from [`StateDelta::between`] never
-/// fail here.
+/// cannot be applied. Every encoding refuses a non-finite result — a state
+/// that is not eight finite coefficients is not a state. A `Compressed`
+/// delta is applied only if `exp(transform)` is a usable factor; there is
+/// no fallback to another operation. Deltas from [`StateDelta::between`]
+/// never fail here.
 ///
 /// # Errors
+///
 /// [`DeltaApplyError::CompressedExpFailed`] when `exp(transform)` of a
-/// compressed delta does not exist, or [`DeltaApplyError::NonFiniteResult`]
-/// when it exists but the result is not finite. `state` is unchanged
-/// either way.
+/// compressed delta is not a usable factor, or
+/// [`DeltaApplyError::NonFiniteResult`] when the result is not finite.
+/// `state` is unchanged either way.
 pub fn apply_delta(state: &mut GA3, delta: &StateDelta) -> Result<(), DeltaApplyError> {
     delta.check_transform()?;
-    match delta.encoding {
-        DeltaEncoding::Additive => {
-            *state = &*state + &delta.transform;
-        }
+    let next = match delta.encoding {
+        DeltaEncoding::Additive => &*state + &delta.transform,
         DeltaEncoding::Multiplicative => {
             // Sandwich product: delta * state * reverse(delta)
             let rev = delta.transform.reverse();
-            *state = delta
+            delta
                 .transform
                 .geometric_product(state)
-                .geometric_product(&rev);
+                .geometric_product(&rev)
         }
         DeltaEncoding::Compressed => {
             // Exponential application: exp(delta) * state. Fallible in
             // amari-core 0.25 (CORE-03/04); `check_transform` has already
-            // established the exponential is finite.
+            // established the exponential is a usable factor.
             let exp_delta = delta
                 .transform
                 .exp()
                 .map_err(|_| DeltaApplyError::CompressedExpFailed)?;
-            let next = exp_delta.geometric_product(state);
-            if !all_finite(&next) {
-                return Err(DeltaApplyError::NonFiniteResult);
-            }
-            *state = next;
+            exp_delta.geometric_product(state)
         }
+    };
+    if !all_finite(&next) {
+        return Err(DeltaApplyError::NonFiniteResult);
     }
+    *state = next;
     Ok(())
 }
 
@@ -450,6 +510,128 @@ pub fn compute_savings(delta: &StateDelta, _full_state: &GA3) -> (usize, usize, 
 
 #[cfg(test)]
 mod tests {
+
+    // The contract of a delta built by `between`, stated so it can be
+    // checked on any implementation: either applying it reconstructs the
+    // target to within tolerance, or the pair is refused / applying fails.
+    // Never a silent wrong answer. (Round 2: `1.1e308 → −8e307`
+    // reconstructed `+8e307`; `1e-11 → 1e-30` reconstructed `0.0`;
+    // `1e300 → 1e-26` reconstructed `0.0`; `1e300 → 1e-20` was off by
+    // 1.6e-5; `(1, 1) → (1e-20, 5e-21)` lost a component.)
+    #[test]
+    fn a_delta_either_reconstructs_its_target_or_is_refused() {
+        #[derive(Debug, PartialEq, Eq, Clone, Copy)]
+        enum Outcome {
+            Additive,
+            Compressed,
+            Refused,
+        }
+        use Outcome::*;
+        let node = Uuid::nil();
+        let mut cases: Vec<(GA3, GA3, Outcome)> = [
+            (0.0, 2.0, Additive),
+            (1.0, 2.0, Additive),
+            (1.0, 1e-20, Compressed),
+            // Below the old absolute floor: the floor defeated the choice.
+            (1e-11, 1e-20, Compressed),
+            (1e-11, 1e-30, Compressed),
+            (1e-9, 1e300, Additive),
+            // 107 ulp off — the loosest accepted case; within tolerance.
+            (1e300, 1.0, Compressed),
+            // The factor exp(T) is not a normal f64.
+            (1e300, 1e-26, Refused),
+            (1e300, 1e-20, Refused),
+            (1e300, 1e-24, Refused),
+            // A sign change the additive difference cannot carry.
+            (1.1e308, -8e307, Refused),
+            (f64::MAX, -f64::MAX, Refused),
+            (1e308, -1e308, Refused),
+            (1.0, 0.0, Additive),
+            (1.0, f64::NAN, Refused),
+        ]
+        .into_iter()
+        .map(|(x, y, o)| (GA3::scalar(x), GA3::scalar(y), o))
+        .collect();
+        cases.push((
+            v(1.0, 1.0, 0.0),
+            GA3::from_coefficients(vec![0.0, 1e-20, 5e-21, 0.0, 0.0, 0.0, 0.0, 0.0]),
+            Refused,
+        ));
+        cases.push((GA3::scalar(1e308), GA3::scalar(f64::MAX), Additive));
+        for (from, to, expected) in &cases {
+            let built = StateDelta::between(from, to, VectorClock::new(), VectorClock::new(), node);
+            let got = match &built {
+                Err(DeltaApplyError::Unrepresentable) => Refused,
+                Err(other) => panic!("unexpected error {other:?} for {from:?} -> {to:?}"),
+                Ok(delta) if delta.encoding == DeltaEncoding::Additive => Additive,
+                Ok(_) => Compressed,
+            };
+            assert_eq!(got, *expected, "encoding for {from:?} -> {to:?}",);
+            let mut state = from.clone();
+            let before = bits(&state);
+            match built
+                .map_err(|e| e)
+                .and_then(|delta| apply_delta(&mut state, &delta))
+            {
+                Ok(()) => {
+                    let scale = max_abs(to);
+                    let err = deviation(&state, to);
+                    assert!(
+                        all_finite(&state) && err <= FIDELITY_TOLERANCE * scale,
+                        "{:?} -> {:?}: reconstructed {:?} (deviation {err:e}, scale {scale:e})",
+                        from.scalar_part(),
+                        to.scalar_part(),
+                        state.scalar_part()
+                    );
+                }
+                Err(_) => {
+                    assert_eq!(got, Refused, "a built delta never fails to apply");
+                    assert_eq!(bits(&state), before, "state untouched on refusal");
+                }
+            }
+        }
+    }
+
+    // A hand-built compressed delta whose exponential is not a normal,
+    // finite factor is refused and leaves the state untouched.
+    // (Round 2: `exp(-750)` underflowed to `0.0` and the state became `0.0`
+    // instead of `1.9e-26`; `exp(-745)` gave a two-bit subnormal.)
+    #[test]
+    fn compressed_delta_with_unrepresentable_factor_is_refused() {
+        let node = Uuid::nil();
+        for (state, t) in [(1e300, -750.0), (1e300, -745.0), (1.0, 710.0)] {
+            let mut s = GA3::scalar(state);
+            let delta = StateDelta::compressed(
+                GA3::scalar(t),
+                VectorClock::new(),
+                VectorClock::new(),
+                node,
+            );
+            let before = bits(&s);
+            assert!(apply_delta(&mut s, &delta).is_err(), "t = {t}");
+            assert_eq!(bits(&s), before, "state untouched (t = {t})");
+        }
+    }
+
+    // The additive result must be a state: an overflow to `inf` is refused,
+    // not committed.
+    #[test]
+    fn additive_delta_with_non_finite_result_is_refused() {
+        let node = Uuid::nil();
+        let mut s = GA3::scalar(1e308);
+        let delta = StateDelta::additive(
+            GA3::scalar(1e308),
+            VectorClock::new(),
+            VectorClock::new(),
+            node,
+        );
+        let before = bits(&s);
+        assert_eq!(
+            apply_delta(&mut s, &delta),
+            Err(DeltaApplyError::NonFiniteResult)
+        );
+        assert_eq!(bits(&s), before);
+    }
     use super::*;
 
     #[test]
@@ -606,6 +788,7 @@ mod tests {
             VectorClock::new(),
             Uuid::new_v4(),
         )
+        .expect("the test pairs are representable")
     }
 
     fn v(x: f64, y: f64, z: f64) -> GA3 {
@@ -633,7 +816,9 @@ mod tests {
             (GA3::scalar(10.0), GA3::scalar(1.0)),
             (GA3::scalar(1.0), GA3::scalar(-2.0)),
             (GA3::scalar(1.0), GA3::scalar(0.0)),
-            (GA3::scalar(1e-9), GA3::scalar(710.0f64.exp() * 1e-9)),
+            // `710.0f64.exp()` is `inf`: a transition to a non-finite state is
+            // refused, not reconstructed. This is its finite neighbour.
+            (GA3::scalar(1e-9), GA3::scalar(709.0f64.exp() * 1e-9)),
             (v(1.0, 2.0, 3.0), v(2.0, 4.0, 6.0)),
             (v(1.0, 2.0, 3.0), v(1.0, 2.0, 4.0)),
             (v(1.0, 0.0, 0.0), v(1e-17, 0.0, 0.0)),
@@ -730,12 +915,17 @@ mod tests {
     #[test]
     fn compressed_transform_is_none_when_not_computable() {
         assert!(compressed_transform(&GA3::scalar(0.0), &GA3::scalar(2.0)).is_none());
-        assert!(compressed_transform(&GA3::scalar(1e-9), &GA3::scalar(1e300)).is_none());
         assert!(compressed_transform(&GA3::scalar(1.0), &GA3::scalar(0.0)).is_none());
         assert!(compressed_transform(&GA3::scalar(f64::NAN), &GA3::scalar(1.0)).is_none());
+        // The factor must be a normal f64: exp(T) overflows, or underflows.
+        assert!(compressed_transform(&GA3::scalar(1e-9), &GA3::scalar(1e300)).is_none());
+        assert!(compressed_transform(&GA3::scalar(1e300), &GA3::scalar(1e-26)).is_none());
+        assert!(compressed_transform(&GA3::scalar(1e300), &GA3::scalar(1e-20)).is_none());
         // Computable even where it is not the right encoding (to = -2 is not
         // a non-negative multiple of from); `between` decides.
         assert!(compressed_transform(&GA3::scalar(1.0), &GA3::scalar(-2.0)).is_some());
+        // No absolute floor: a small `from` is as good as a large one.
+        assert!(compressed_transform(&GA3::scalar(1e-11), &GA3::scalar(1e-20)).is_some());
         let exact = compressed_transform(&GA3::scalar(1.0), &GA3::scalar(2.0)).expect("computable");
         assert!((exact.scalar_part() - 2.0_f64.ln()).abs() < 1e-15);
     }

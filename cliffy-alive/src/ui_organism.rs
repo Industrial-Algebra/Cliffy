@@ -281,11 +281,11 @@ impl UIOrganismField {
         // Find all cells within radius
         let mut cells_in_range = Vec::new();
 
-        for y in 0..self.dimensions.1 {
-            for x in 0..self.dimensions.0 {
+        for (y, row) in self.grid.iter().enumerate() {
+            for (x, cell) in row.iter().enumerate() {
                 let distance =
                     ((x as f64 - sx as f64).powi(2) + (y as f64 - sy as f64).powi(2)).sqrt();
-                if distance <= source.radius as f64 && self.grid[y][x].is_some() {
+                if distance <= source.radius as f64 && cell.is_some() {
                     cells_in_range.push((x, y, distance));
                 }
             }
@@ -580,9 +580,9 @@ impl UIOrganismField {
     pub fn snapshot(&self) -> OrganismSnapshot {
         let mut cells = HashMap::new();
 
-        for y in 0..self.dimensions.1 {
-            for x in 0..self.dimensions.0 {
-                if let Some(cell) = &self.grid[y][x] {
+        for (y, row) in self.grid.iter().enumerate() {
+            for (x, cell) in row.iter().enumerate() {
+                if let Some(cell) = cell {
                     cells.insert((x, y), cell.clone());
                 }
             }
@@ -646,13 +646,9 @@ impl Component for UIOrganismField {
     fn render(&self, _state: &GA3) -> Element {
         let mut children = Vec::new();
 
-        for y in 0..self.dimensions.1 {
-            for x in 0..self.dimensions.0 {
-                if let Some(cell) = &self.grid[y][x] {
-                    let cell_state = cell.initial_state();
-                    children.push(cell.render(&cell_state));
-                }
-            }
+        for cell in self.grid.iter().flatten().flatten() {
+            let cell_state = cell.initial_state();
+            children.push(cell.render(&cell_state));
         }
 
         Element::tag("div")

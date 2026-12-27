@@ -21,6 +21,17 @@
   `/tmp/ws-a-probe` (the author's checkouts), never push, never modify the PR branch.
   Retain every probe (source, command, environment, original output) under the
   evidence directory. From a local clone, `gh` needs `GH_REPO=Industrial-Algebra/Cliffy`.
+- **Prior record (settled stays settled — a finding with a recorded disposition is
+  not re-raised without new evidence: a new reproduction or a changed line):**
+  round-1 summary
+  <https://github.com/Industrial-Algebra/Cliffy/pull/366#issuecomment-8129981210>;
+  round-2 review body (findings index, claims verdicts, the ambiguity footer)
+  <https://github.com/Industrial-Algebra/Cliffy/pull/366#pullrequestreview-6523725325>;
+  round-2 triage summary
+  <https://github.com/Industrial-Algebra/Cliffy/pull/366#issuecomment-8131774320>
+  (a conversation comment — its content is the table below). The 21 round-2
+  dispositions are replies on their inline threads, IDs `5068743107` … `5068744456`,
+  each opening with the reviewer pair that produced the round.
 - **Context**: the authoring session is the PR's author and has a stake in the PR
   being right. **Its triage of round 2 is not evidence.** Twenty-one dispositions are
   posted on the round-2 threads; each asserts a replay and a fix. The value of this
@@ -69,12 +80,15 @@ finding. Thirteen commits, in order:
 | R2.13 | P2 | fixed, **policy decision** (D2) | `c725010` | `coincident_cells_exert_no_local_force`, `colliding_cells_separate_only_outside_the_dead_zone` (`physics.rs:893,921`) |
 | R2.14 | P2 | fixed (diagnosis; repair is follow-up per Q5) | `001ed3b` | replayed at HEAD; BACKLOG entry restated |
 | R2.15 | P2 | fixed, **policy decision** (D3) | `1222f19` | `rare_verified_is_the_estimators_verdict` (`invariants.rs:535`) |
-| R2.16 | P2 | fixed (docs) | `001ed3b` | CHANGELOG:156–162 |
+| R2.16 | P2 | fixed (docs) | `001ed3b` | CHANGELOG:159–165 |
 | R2.17 | P3 | fixed (docs + tests) | `1324890` | `test_unit_coefficient_norm_unrepresentable_components_round_to_zero` (`geometric.rs:408`), `…_accuracy_is_a_few_ulps` (`:430`) |
-| R2.18 | P3 | fixed (docs) | `1324890`, `001ed3b` | `transforms.rs` rustdoc; CHANGELOG:69 |
+| R2.18 | P3 | fixed (docs) | `1324890`, `001ed3b` | `transforms.rs` rustdoc;  |
 | R2.19 | P3 | tracked, not fixed here | `001ed3b` | BACKLOG entry |
 | R2.20 | P3 | tracked, not fixed here | `001ed3b` | BACKLOG entry |
 | R2.21 | P3 | fixed, **neither suggested form passes the gate** (D5) | `1324890` | `cliffy-core/src/state.rs:167` |
+| C4 (in body) | — | tracked | `001ed3b`+ | a tiny `Force` direction is no longer annihilated — right for an intentional direction, an accidental residue can kick a cell; stated in the CHANGELOG and open in BACKLOG |
+| C6 (in body) | — | tracked | `001ed3b`+ | a replay error carries no operation context; BACKLOG |
+| gates (in body) | — | tracked | `001ed3b`+ | the 14 cargo manifest warnings; BACKLOG |
 
 ## Policy decisions — attack these; do not assume them
 
@@ -132,18 +146,18 @@ both allows, with the reason, to be dropped in the release PR that sets the numb
 
 ### The differential, re-measured (R2.12)
 
-**C1.** "`Rotor::from_axis_angle`: 0/36 probe rotors changed." (CHANGELOG:25)
+**C1.** "`Rotor::from_axis_angle`: 0/36 probe rotors changed." ()
 **C2.** "`Rotor::to_amari_rotor`: 7/36 rotors (18 coefficients) differ from `develop`,
 all within 15 ulp. Against the exact conversion of the same quaternion (80-digit
 oracle): 14 coefficients more accurate, 4 less (worst 1.9e-15 relative), 126 equal."
-(CHANGELOG:26–29)
+()
 **C3.** "`RotorObservation::to_amari_rotor`: 28/36 rotors (69 coefficients) differ.
 38 within 16 ulp; 10 where `develop` printed `0.0` … 20 at angles 0.1 and `1e-6` …
 (4.4e-5 relative at `1e-6`) … 1 at angle π … Oracle: 58 more accurate, 75 equal, 11
-less — those 11 within 4.8e-16 relative." (CHANGELOG:30–37)
+less — those 11 within 4.8e-16 relative." ()
 **C4.** "`GeometricState::magnitude` → `coefficient_norm`: 13/22 probe inputs differ;
-with both results finite, 11/19 …" (CHANGELOG:38–46)
-**C5.** "The parity *fixture*'s 11 existing cases are byte-stable" (CHANGELOG:47).
+with both results finite, 11/19 …" ()
+**C5.** "The parity *fixture*'s 11 existing cases are byte-stable" ().
 
 The oracle is the author's own (80-digit decimal; `/tmp/wsa-backup/r2/diff/oracle.py`,
 inputs the review's probe reconstructs). **Re-derive C3 with your own reference.** The
@@ -159,53 +173,58 @@ against `develop` (`9cc98eb`; four file hashes checked).
 axis-aligned separation. Local forces differ at exactly `1e-14` only … Both differ for
 diagonal displacements with distance in `(1e-14, √2·1e-14]` whose components are all
 below `1e-14`: `(7.1e-15, 7.1e-15)` gets no force and no collision resolution there …
-and both here." (CHANGELOG:81–89)
+and both here." ()
 
 ### Deltas and storage
 
 **C7.** "`StateDelta::between` returns `Result`: it chooses the encoding that
 reconstructs the target — every coefficient within `FIDELITY_TOLERANCE` (1e-10,
 relative to the target's largest coefficient; additive wins ties…) — or refuses the
-pair" (CHANGELOG:127–131)
+pair" (CHANGELOG:130–134)
 **C8.** "`apply_delta` and `DeltaBatch::apply_to` return `Result` and never mutate on
-failure" (CHANGELOG:139)
+failure" (CHANGELOG:142)
 **C9.** "`Compressed` has the **same serialized size** as `Additive`, and no
 per-component, bit-exact, few-ulp or smaller-payload guarantee is made for it"
-(CHANGELOG:142)
+(CHANGELOG:145)
 **C10.** "`MemoryStore` no longer caches a current state beside the log" and
-"**Breaking for implementors and callers of `GeometricStore`:** …" (CHANGELOG:147–162)
+"**Breaking for implementors and callers of `GeometricStore`:** …" (CHANGELOG:150–165)
 
 ### Rotors, both runtimes
 
 **C11.** "`RotorObservation::as_unit` is the one normalization — the ordinary path bit
-for bit, over- and underflow settled by the largest component" (CHANGELOG:96–97)
+for bit, over- and underflow settled by the largest component" (CHANGELOG:99–100)
 **C12.** "The typed rotor reproduces the consensus to rounding and no better … one ulp
 in a component, a `6.1e-17` scalar for an exact half-turn, `±0.0` signs — stated and
-tested" (CHANGELOG:108–112)
+tested" (CHANGELOG:111–115)
 
 ### Statistics, lane, lint
 
 **C13.** "A rare invariant's `verified` is the estimator's verdict and nothing else"
-(CHANGELOG:178)
+(CHANGELOG:181)
 **C14.** "**wasm lane in headless Chrome and Firefox — lib 2/2 and integration 44/44 in
-each, zero rustc warnings on the wasm32 target**" (CHANGELOG:197)
+each, zero rustc warnings on the wasm32 target**" (CHANGELOG:200)
 **C15.** "9 of the review's 200,000 probes above one epsilon, none above two — a test
-now" (CHANGELOG:62–63). The test pins the count at exactly 9.
+now" (). The test pins the count at exactly 9.
 
 ## Open questions (answer; do not assume)
 
-- **Q1** (carried). The next release number is undecided (D5). The CHANGELOG sits under
-  `[Unreleased]`. Should the PR say anything about the version at all?
-- **Q2** (carried, sharpened by D2). Is a distance-based dead zone at `1e-14` the right
-  criterion for "coincident", given positions are `f64` and the collision radius is 1?
-- **Q3** (carried). `Compressed` has no non-test producer outside `between` and no
-  caller that needs it. Keep, or retire with the tsukoshi parity rationale?
-- **Q4** (carried). The tsukoshi rotor mirror is landed with this change (C11); the
-  tsukoshi **delta** mirror is not (BACKLOG). Does #366 still merge ahead of it?
-- **Q5** (carried, answered by round 2: repair is follow-up). A6's diagnosis is corrected
-  and replayed (BACKLOG:62): the loss is in `angle()` — `2·acos(scalar)` — and the
-  repair is `2·atan2(‖B‖, scalar)`, the same change #366 made for observations. It is
-  one line and it is *not* in this PR, by the agreed scope. Confirm or overrule.
+- **Q1** (round 2: unverifiable — no approved next tag). The deprecation carries no
+  `since` (D5); the CHANGELOG sits under `[Unreleased]`. Anything further to say here?
+- **Q2** (round 2: keep the inherited floor as compatibility policy; a UI redesign
+  should relate a smooth ramp to cell scale and timestep). Kept — and extended, by D2,
+  from the spring to every pair interaction. Is that extension also compatibility, or
+  is it a new policy that needs its own justification?
+- **Q3** (round 2: verified — no automatic producer or consumer; a peer can carry a
+  `DeltaBatch` via `SyncPayload::DeltaResponse`, application is the caller's). Settled
+  per the operator: the encodings stay.
+- **Q4** (round 2: do not merge ahead of TS parity for accepted observations; coordinate
+  delta semantics before advertising interop). The rotor parity is landed with this
+  change (C11, the shared vector). The tsukoshi **delta** mirror is a specific BACKLOG
+  entry now, not the generic compression item. Does #366 merge ahead of it?
+- **Q5** (round 2: verified — precision repair is follow-up; correct the diagnosis
+  now). Done (BACKLOG:62): the loss is in `angle()` — `2·acos(scalar)` — and the repair
+  is `2·atan2(‖B‖, scalar)`, the same change #366 made for observations. It is one line
+  and it is *not* in this PR, by the agreed scope. Confirm or overrule.
 - **Q6** (new). C12: the typed rotor and the consensus of the same observation differ
   by rounding, by construction (amari 0.25 has no component-wise rotor constructor). Is
   a stated, tested one-ulp gap acceptable for a `to_amari_rotor` whose callers are

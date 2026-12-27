@@ -91,7 +91,10 @@ All notable changes to Cliffy are documented here. Format follows
     `max_velocity = 5e-16`: `1e-14` used to be clamped to **zero** and
     `1e-15` left unclamped; both are `5e-16` now), and a `Force` whose
     direction vector is tiny is no longer annihilated (`develop` gave a
-    magnitude-1 force a zero direction).
+    magnitude-1 force a zero direction) — which cuts both ways: an
+    accidental residue direction now yields a full-magnitude force where
+    it used to yield none. The dead zone and the direction rule are
+    compatibility policy, not physics; both are open in the BACKLOG.
   - **Rotor observations are quaternions up to scale.**
     `RotorObservation::as_unit` is the one normalization — the ordinary
     path bit for bit, over- and underflow settled by the largest

@@ -281,8 +281,18 @@ mod tests {
             check: || TestResult::Pass
         };
 
-        let report = inv.verify(100);
+        // 1,000 clean samples: the estimator's upper bound (0.0429 at 95%)
+        // lies below 0.1. The former 100 left it at 0.1358 — `Inconclusive`
+        // — and `verified` was reported anyway, by the raw `0 < 0.1`
+        // comparison (round 2, R2.15). This test is about the macro's wiring;
+        // the verdict rule is pinned in invariants.rs.
+        let report = inv.verify(1000);
         assert!(report.verified);
+        assert_eq!(report.failures, 0);
+        assert_eq!(
+            report.probability_bound.map(f64::to_bits),
+            Some(0.1f64.to_bits())
+        );
     }
 
     #[test]

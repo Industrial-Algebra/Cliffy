@@ -245,6 +245,18 @@ where
     /// always-failing invariant came back `Verified`. Solving the exported
     /// SMT text is not done here.
     ///
+    /// # What `verified` means
+    ///
+    /// The estimator's verdict, and nothing else: `report.verified` is
+    /// `true` exactly when the returned cross-check is `Verified` — the
+    /// observed failure rate's upper confidence bound lies below the
+    /// declared bound. That is an empirical acceptance rule at the report's
+    /// confidence level, not a proof. It is NOT the raw comparison
+    /// `failure_rate < bound`: by that rule one clean sample "verified"
+    /// any bound, with confidence `0.0` beside an `Inconclusive` verdict.
+    /// The report and the verdict are two views of ONE sampling pass —
+    /// dependent, not corroborating trials.
+    ///
     /// # Panics
     ///
     /// Panics on a zero sample count.
@@ -252,7 +264,10 @@ where
         self.probabilistic(samples)
     }
 
-    /// Verify using Monte Carlo with a violation bound
+    /// Verify using Monte Carlo with a violation bound.
+    ///
+    /// The report's `verified` is the estimator's verdict — see
+    /// [`Self::verify_with_smt`].
     ///
     /// # Panics
     ///
@@ -301,9 +316,11 @@ where
         let failure_count = failures.load(Ordering::Relaxed);
         let failure_rate = failure_count as f64 / samples as f64;
 
-        // Verified if Monte Carlo says so, OR if empirical failure rate is below bound
-        let verified =
-            result == VerificationResult::Verified || failure_rate < self.probability_bound;
+        // `verified` is the estimator's verdict and nothing else. The raw
+        // comparison `failure_rate < bound` that used to be OR-ed in let
+        // one clean sample "verify" any bound — at confidence 0.0, beside an
+        // `Inconclusive` verdict (round 2, R2.15).
+        let verified = result == VerificationResult::Verified;
 
         // Compute confidence interval for the failure rate estimate
         let ci = confidence_interval(failure_count, samples, 0.95);
@@ -507,6 +524,27 @@ mod tests {
         let (report, cross) = impossible.verify_with_smt(1000);
         assert!(!report.verified);
         assert_eq!(cross, VerificationResult::Violated);
+    }
+
+    // A report cannot call the bound verified on evidence that does not
+    // confirm it (round 2, R2.15): one clean sample at bound 0.1 leaves the
+    // 95% upper bound at 0.95 — `Inconclusive`, confidence 0. `verified` is
+    // the estimator's verdict, never the raw comparison
+    // `failure_rate < bound`, by which one clean sample verified ANY bound.
+    #[test]
+    fn rare_verified_is_the_estimators_verdict() {
+        let rare = RareInvariant::new("r", 0.1, || TestResult::Pass);
+        let (report, cross) = rare.verify_with_smt(1);
+        assert_eq!(cross, VerificationResult::Inconclusive);
+        assert_eq!(
+            report.confidence_level.map(f64::to_bits),
+            Some(0.0f64.to_bits())
+        );
+        assert!(!report.verified, "one clean sample confirms nothing");
+        assert_eq!(report.verified, cross == VerificationResult::Verified);
+
+        // And through the report-only entry point.
+        assert!(!rare.verify_probabilistic(1).verified);
     }
 
     // The report and the cross-check share one sampling pass.

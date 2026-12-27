@@ -76,5 +76,6 @@ fn topologies_block() {
         );
     }
     let lossy = LatencyModel::custom(30.0, 5.0, 0.05, 0.0);
-    assert_eq!(lossy.loss_rate, 0.05);
+    // Exact bits, not `==`: stable clippy denies float_cmp.
+    assert_eq!(lossy.loss_rate.to_bits(), 0.05_f64.to_bits());
 }

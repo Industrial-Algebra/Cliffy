@@ -86,6 +86,16 @@ jobs:
       - name: Run doctests
         run: cargo test --doc --workspace
 
+      # The project's verification matrix is clippy -D warnings on BOTH
+      # lanes, but only the pinned nightly was gated (rust-checks). A
+      # stable-only `float_cmp` in cliffy-loadtest/tests/readme_samples.rs
+      # stayed green in CI on PR #367 until the two-lane matrix was re-run
+      # by hand. Stable clippy is stable; the floating nightly lane stays a
+      # test canary, not a lint gate.
+      - name: Run clippy (stable lane)
+        if: matrix.toolchain == 'stable'
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+
   wasm-build:
     name: WASM Build
     runs-on: ubuntu-latest
@@ -386,9 +396,11 @@ jobs:
 
       - name: Run 2,000-user scenario — the CI ceiling (hierarchical gossip)
         if: github.event_name != 'pull_request' || steps.changes.outputs.scale == 'true'
-        # ~3.2 GB resident (8M held entries × ~340 B). The founding number
-        # (10,000 × 2) needs ~68 GB and OOM-kills a 7 GB runner; it is a
-        # local-only test (scale_10000) with that law documented.
+        # ~3.2 GB process peak at 8M held entries (the sets alone are
+        # ~1.9 GB; the per-round snapshot clone pushes toward 2×). The
+        # founding number (10,000 × 2) peaked at ~68 GB and OOM-kills a
+        # 7 GB runner; it is a local-only test (scale_10000), measurements
+        # documented in the test and the crate README.
         run: cargo test -p cliffy-loadtest --release --test scale scale_2000 -- --exact --nocapture --ignored
 
       - name: Run lossy-mesh honesty test (200 users, 5% loss)

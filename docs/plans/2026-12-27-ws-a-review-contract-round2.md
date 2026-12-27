@@ -179,7 +179,7 @@ observation rightly skipped? The contract says "below the floor", so yes by cont
 say whether the floor itself is right). Overflow is now refused: is refusing a
 representable direction (e.g. `(0, 1e200, 1e200, 0)` is a fine 180° turn) the right
 policy, versus rescaling? (c) the scalar/vector paths: `scalar_mean`, `vector_mean`
-(`projection.rs:62-105`) — do they guard non-finite values, or does a NaN scalar
+(`projection.rs:62-104`) — do they guard non-finite values, or does a NaN scalar
 observation poison the mean? If not, that is the same class unfixed — say so with a
 line. (d) does `rotor_consensus_with_weights` count a skipped observation in any
 denominator the caller can observe? (e) the wasm error strings changed
@@ -195,7 +195,7 @@ test `:494`.
 Attack: (a) the **impossible** variant (`:151`) still routes through
 `obligation.verify_with_monte_carlo(pred, samples)` — amari-flynn 0.25 documents that a
 concentration-bound obligation's Monte Carlo check "does not sample any system
-property" (`amari-flynn-0.25.0/src/backend/smt.rs:322-323`), yet round 1 observed
+property" (`amari-flynn-0.25.0/src/backend/smt.rs:323-324`), yet round 1 observed
 `Violated` for an always-failing impossible invariant. Explain that observation from the
 flynn source (which obligation kind does `ImpossibleInvariant::export_smt` build?), and
 say whether `:151` is sound or only accidentally right. (b) the method is named

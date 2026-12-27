@@ -22,6 +22,20 @@ use amari_flynn::statistical::estimators::confidence_interval;
 use rayon::prelude::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+/// Reject a zero sample count at Cliffy's own boundary.
+///
+/// Zero samples verify nothing, so they are not a pass (0.4.0's `verify(0)`
+/// returned a vacuously verified report), and amari-flynn 0.25 asserts
+/// `n >= 1` deep inside its backends. This is a test-construction API: as
+/// with [`RareInvariant::new`]'s bound check, an invalid count is a
+/// programming error and panicking is the failure protocol.
+fn require_samples(samples: usize) {
+    assert!(
+        samples > 0,
+        "sample count must be at least 1: zero samples verify nothing (not a pass)"
+    );
+}
+
 /// Trait for invariants that can be verified
 pub trait Invariant {
     /// Name of the invariant
@@ -34,10 +48,16 @@ pub trait Invariant {
     fn verify_once(&self) -> TestResult;
 
     /// Verify the invariant with multiple samples
+    ///
+    /// # Panics
+    ///
+    /// Panics on a zero sample count — zero samples verify nothing, and a
+    /// vacuously "verified" report would say otherwise.
     fn verify(&self, samples: usize) -> InvariantTestReport
     where
         Self: Sync,
     {
+        require_samples(samples);
         let failures = AtomicUsize::new(0);
         let sample_errors: parking_lot::Mutex<Vec<GeometricError>> =
             parking_lot::Mutex::new(Vec::new());
@@ -110,14 +130,26 @@ where
         )
     }
 
-    /// Verify and cross-check against SMT obligation via Monte Carlo
+    /// Verify, and cross-check the declared bound against the invariant's
+    /// own check by Monte Carlo sampling.
     ///
-    /// Runs the invariant check, then verifies the generated SMT obligation
-    /// statistically. The obligation's HOLD predicate is the invariant
-    /// itself (a sample holds when the check does not fail) — amari-flynn
-    /// 0.25 requires the caller to supply it; 0.24.1 hard-coded `|| true`,
-    /// which made this cross-check vacuous.
+    /// Three different things are easy to confuse here:
+    ///
+    /// 1. **The report** — the invariant's check, run `samples` times.
+    /// 2. **The cross-check** — the same check, sampled against the declared
+    ///    bound. The obligation's hold predicate is the invariant itself (a
+    ///    sample holds when the check does not fail). amari-flynn 0.25
+    ///    requires the caller to supply it; 0.24.1 hard-coded `|| true`,
+    ///    which made this cross-check vacuous.
+    /// 3. **Solving the exported SMT text** — not done. The obligation
+    ///    encodes the *bound*, not the check: an always-passing and an
+    ///    always-failing invariant export identical text.
+    ///
+    /// # Panics
+    ///
+    /// Panics on a zero sample count.
     pub fn verify_with_smt(&self, samples: usize) -> (InvariantTestReport, VerificationResult) {
+        require_samples(samples);
         let report = self.verify(samples);
         let obligation = self.export_smt();
         let smt_result = obligation
@@ -186,7 +218,14 @@ where
     ///
     /// The obligation encodes a Hoeffding bound verification: given n samples
     /// and the probability bound, it asserts the concentration inequality holds.
+    /// It encodes the *bound*, not the check — the text is the same for an
+    /// always-passing and an always-failing invariant.
+    ///
+    /// # Panics
+    ///
+    /// Panics on a zero sample count.
     pub fn export_smt(&self, samples: usize) -> SmtProofObligation {
+        require_samples(samples);
         hoeffding_obligation(
             &self.name,
             samples,
@@ -195,20 +234,37 @@ where
         )
     }
 
-    /// Verify and cross-check against SMT obligation via Monte Carlo
+    /// Verify, and cross-check the declared bound against the invariant's
+    /// own check.
     ///
-    /// Runs probabilistic verification, then verifies the generated SMT obligation
-    /// statistically for consistency.
+    /// The cross-check is the violation-bound test of the check itself
+    /// (`verify_violation_bound`), shared with the report — one sampling
+    /// pass. It does NOT go through the exported obligation's Monte Carlo
+    /// path: amari-flynn 0.25 routes concentration-bound obligations to a
+    /// tail-bound sanity check that ignores the predicate, so an
+    /// always-failing invariant came back `Verified`. Solving the exported
+    /// SMT text is not done here.
+    ///
+    /// # Panics
+    ///
+    /// Panics on a zero sample count.
     pub fn verify_with_smt(&self, samples: usize) -> (InvariantTestReport, VerificationResult) {
-        let report = self.verify_probabilistic(samples);
-        let obligation = self.export_smt(samples);
-        let smt_result = obligation
-            .verify_with_monte_carlo(|| !matches!((self.check)(), TestResult::Fail(_)), samples);
-        (report, smt_result)
+        self.probabilistic(samples)
     }
 
-    /// Verify using Monte Carlo with Hoeffding bounds
+    /// Verify using Monte Carlo with a violation bound
+    ///
+    /// # Panics
+    ///
+    /// Panics on a zero sample count.
     pub fn verify_probabilistic(&self, samples: usize) -> InvariantTestReport {
+        self.probabilistic(samples).0
+    }
+
+    /// One sampling pass: the report and the Monte Carlo verdict on the
+    /// declared bound.
+    fn probabilistic(&self, samples: usize) -> (InvariantTestReport, VerificationResult) {
+        require_samples(samples);
         let verifier = MonteCarloVerifier::new(samples);
 
         let failures = AtomicUsize::new(0);
@@ -219,8 +275,12 @@ where
         // true when a sample fails, so the bound is on the failure
         // probability. amari-flynn 0.25 renamed the old
         // `verify_probability_bound` (audit F1: the name hid which frame
-        // the bound referred to) — for this predicate the violation frame
-        // is the intended one, so the rename is semantic-preserving.
+        // the bound referred to). What is preserved is the frame — the
+        // predicate's polarity and the comparison direction. What is NOT
+        // preserved is the estimator: 0.25 returns a different (tighter)
+        // interval and can reach a different verdict on the same samples
+        // (1,000 clean samples at bound 0.05: 0.24.1 `Inconclusive`, upper
+        // 0.0774; 0.25 `Verified`, upper 0.0429).
         let result = verifier.verify_violation_bound(
             || {
                 let test_result = (self.check)();
@@ -254,18 +314,21 @@ where
         // Hoeffding gives P(|X̄ - μ| ≥ ε) ≤ bound, so confidence = 1 - bound
         let conf_level = (1.0 - hoeffding).clamp(0.0, 1.0);
 
-        InvariantTestReport {
-            name: self.name.clone(),
-            category: InvariantCategory::Rare,
-            samples,
-            failures: failure_count,
-            failure_rate,
-            probability_bound: Some(self.probability_bound),
-            verified,
-            sample_errors: sample_errors.into_inner(),
-            confidence_interval: Some(ci),
-            confidence_level: Some(conf_level),
-        }
+        (
+            InvariantTestReport {
+                name: self.name.clone(),
+                category: InvariantCategory::Rare,
+                samples,
+                failures: failure_count,
+                failure_rate,
+                probability_bound: Some(self.probability_bound),
+                verified,
+                sample_errors: sample_errors.into_inner(),
+                confidence_interval: Some(ci),
+                confidence_level: Some(conf_level),
+            },
+            result,
+        )
     }
 }
 
@@ -384,6 +447,80 @@ impl Default for EmergentRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn always_failing() -> TestResult {
+        TestResult::fail_with_distance(1.0, "always fails")
+    }
+
+    // Zero samples verify nothing — not a pass. Every public entry point
+    // that takes a sample count refuses it with Cliffy's own contract
+    // (amari-flynn 0.25 asserts deeper in; 0.4.0's `verify(0)` returned a
+    // vacuously verified report).
+    #[test]
+    #[should_panic(expected = "zero samples verify nothing")]
+    fn zero_samples_is_rejected_by_verify() {
+        let _ = ImpossibleInvariant::new("x", || TestResult::Pass).verify(0);
+    }
+
+    #[test]
+    #[should_panic(expected = "zero samples verify nothing")]
+    fn zero_samples_is_rejected_by_impossible_verify_with_smt() {
+        let _ = ImpossibleInvariant::new("x", || TestResult::Pass).verify_with_smt(0);
+    }
+
+    #[test]
+    #[should_panic(expected = "zero samples verify nothing")]
+    fn zero_samples_is_rejected_by_rare_verify_with_smt() {
+        let _ = RareInvariant::new("x", 0.1, || TestResult::Pass).verify_with_smt(0);
+    }
+
+    #[test]
+    #[should_panic(expected = "zero samples verify nothing")]
+    fn zero_samples_is_rejected_by_rare_verify_probabilistic() {
+        let _ = RareInvariant::new("x", 0.1, || TestResult::Pass).verify_probabilistic(0);
+    }
+
+    #[test]
+    #[should_panic(expected = "zero samples verify nothing")]
+    fn zero_samples_is_rejected_by_rare_export_smt() {
+        let _ = RareInvariant::new("x", 0.1, || TestResult::Pass).export_smt(0);
+    }
+
+    // The rare-invariant cross-check samples the invariant's OWN check
+    // against its declared bound: an always-failing invariant with bound
+    // 0.1 comes back `Violated`, never `Verified` (0.4.0: `Verified`, because
+    // the Hoeffding obligation's Monte Carlo path ignores the predicate).
+    #[test]
+    fn rare_cross_check_sees_the_invariant() {
+        let failing = RareInvariant::new("Always fails", 0.1, always_failing);
+        let (report, cross) = failing.verify_with_smt(1000);
+        assert!(!report.verified);
+        assert_eq!(report.failures, 1000);
+        assert_eq!(cross, VerificationResult::Violated);
+
+        let passing = RareInvariant::new("Always passes", 0.1, || TestResult::Pass);
+        let (report, cross) = passing.verify_with_smt(1000);
+        assert!(report.verified);
+        assert_eq!(cross, VerificationResult::Verified);
+
+        let impossible = ImpossibleInvariant::new("Always fails", always_failing);
+        let (report, cross) = impossible.verify_with_smt(1000);
+        assert!(!report.verified);
+        assert_eq!(cross, VerificationResult::Violated);
+    }
+
+    // The report and the cross-check share one sampling pass.
+    #[test]
+    fn rare_cross_check_samples_exactly_once() {
+        let calls = std::sync::Arc::new(AtomicUsize::new(0));
+        let counter = std::sync::Arc::clone(&calls);
+        let inv = RareInvariant::new("Counted", 0.1, move || {
+            counter.fetch_add(1, Ordering::Relaxed);
+            TestResult::Pass
+        });
+        let _ = inv.verify_with_smt(1000);
+        assert_eq!(calls.load(Ordering::Relaxed), 1000);
+    }
 
     #[test]
     fn test_impossible_invariant_pass() {

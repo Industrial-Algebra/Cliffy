@@ -108,6 +108,41 @@ impl RotorObservation {
     /// consumer should use. The consensus contract's "degenerate" floor.
     pub const NORMALIZATION_FLOOR: f64 = 1e-12;
 
+    /// How far, coefficient by coefficient, [`Self::to_amari_rotor`]'s
+    /// image may sit from the unit quaternion the consensus returns, once
+    /// both are [`Self::canonical`].
+    ///
+    /// Not "one ulp" (review round 3, R3.7): `(1, 2, 3, 1)` is five ulps
+    /// off. The conversion takes about eight rounded steps between the
+    /// quaternion and its image — the norm, `hypot`, `atan2`, amari's
+    /// bivector norm, `cos`, `sin` — so errors of a few ulps are intrinsic.
+    /// Measured: the worst over the 68,091 observations the sweep in
+    /// `projection.rs` compares — 200 random ones drawn at each magnitude
+    /// `2^k`, `k = -300..=300`, both hemispheres; 52,109 of them degenerate
+    /// under the floor and skipped — is `2.4` ε, and `2.5` ε over a sweep
+    /// seventeen times larger. This bound is more than six times that.
+    /// There is no component-wise rotor constructor in amari 0.25 to do
+    /// better with.
+    pub const TYPED_ROTOR_TOLERANCE: f64 = 16.0 * f64::EPSILON;
+
+    /// The representative the consensus returns, and every comparison of
+    /// rotor observations assumes: a non-negative scalar, and on a zero
+    /// scalar a non-negative axis sum. A quaternion and its negative are
+    /// the same rotation.
+    #[must_use]
+    pub fn canonical(self) -> Self {
+        if self.w < 0.0 || (self.w == 0.0 && self.x + self.y + self.z < 0.0) {
+            Self {
+                w: -self.w,
+                x: -self.x,
+                y: -self.y,
+                z: -self.z,
+            }
+        } else {
+            self
+        }
+    }
+
     /// This observation as a unit quaternion, or `None` when it carries no
     /// rotation: the zero element, any non-finite component, or a true norm
     /// below [`Self::NORMALIZATION_FLOOR`].
@@ -174,33 +209,38 @@ impl RotorObservation {
     /// Convert to an amari `Rotor<3,0,0>` for applying rotations.
     ///
     /// Goes through axis–angle and amari's own `from_axis_angle`, so the
-    /// result may differ from the exact coefficients by a few ulps — a
-    /// deterministic function of the input, which is all the projection
-    /// contract requires. The half-angle comes from `atan2(‖axis‖, w)`,
-    /// which is accurate at every angle; `acos(w)` loses half its digits
-    /// near the identity.
+    /// result differs from the unit quaternion by a few ulps — bounded by
+    /// [`Self::TYPED_ROTOR_TOLERANCE`] — a deterministic function of the
+    /// input, which is all the projection contract requires. The half-angle
+    /// comes from `atan2(‖axis‖, w)`, which is accurate at every angle;
+    /// `acos(w)` loses half its digits near the identity.
     ///
     /// `None` exactly when [`Self::as_unit`] is `None` — the same
     /// observation the consensus would skip. Everything else is a rotation:
     /// a scaled identity is the identity, a `(0, MAX, MAX, 0)` is a 180°
-    /// turn. The conversion never fabricates a rotor.
+    /// turn, and `(1, 5e-13, 0, 0)` is a rotation of `1e-12` radians about
+    /// `e1` — an axis is present or absent, never "too small" (review round
+    /// 3, R3.6: an axis shorter than `1e-12` was replaced by the identity).
+    /// The result is [`Self::canonical`], the consensus's representative.
+    /// The conversion never fabricates a rotor.
     ///
     /// # Not bit-identical to the consensus
     ///
     /// amari 0.25 has no component-wise rotor constructor — every public
     /// one goes through the exponential of a bivector — so the typed rotor
     /// is the trigonometric image of the observation's angle and axis. It
-    /// reproduces the unit quaternion to rounding, and no better: at most
-    /// one ulp in a component; the scalar part of an exact half-turn is
+    /// reproduces the unit quaternion to within
+    /// [`Self::TYPED_ROTOR_TOLERANCE`], and no better: five ulps for
+    /// `(1, 2, 3, 1)`; the scalar part of an exact half-turn is
     /// `cos(π/2)` = `6.1e-17`, where the consensus has `0.0`; and the signs
     /// of zero components may differ (`-0.0` against `0.0`). The projection
     /// path never goes through this conversion.
     #[must_use]
     pub fn to_amari_rotor(&self) -> Option<Rotor<3, 0, 0>> {
-        let unit = self.as_unit()?;
+        let unit = self.as_unit()?.canonical();
         let axis_norm = unit.axis_norm();
-        if axis_norm < 1e-12 {
-            // A unit quaternion with no axis is (±) the identity.
+        if axis_norm == 0.0 {
+            // No axis: the identity.
             return Some(Rotor::identity());
         }
         let half_angle = axis_norm.atan2(unit.w);

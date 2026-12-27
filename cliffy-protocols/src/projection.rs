@@ -180,22 +180,13 @@ pub fn rotor_consensus_with_weights(
     // Pass 3: dominant eigenvector, deterministic tie-break, sign canon.
     let (eigenvalues, eigenvectors) = jacobi_eigen_4(m);
     let dominant = dominant_eigenvalue_index(&eigenvalues);
-    let mut result = RotorObservation {
+    let result = RotorObservation {
         w: eigenvectors[0][dominant],
         x: eigenvectors[1][dominant],
         y: eigenvectors[2][dominant],
         z: eigenvectors[3][dominant],
     };
-    result = result.as_unit()?;
-    if result.w < 0.0 || (result.w == 0.0 && result.x + result.y + result.z < 0.0) {
-        result = RotorObservation {
-            w: -result.w,
-            x: -result.x,
-            y: -result.y,
-            z: -result.z,
-        };
-    }
-    Some(result)
+    Some(result.as_unit()?.canonical())
 }
 #[cfg(test)]
 mod tests {
@@ -207,13 +198,13 @@ mod tests {
 
     // The typed rotor is the exponential image of the observation's angle
     // and axis — amari 0.25 has no component-wise rotor constructor — so it
-    // reproduces the consensus of the same single observation to rounding,
-    // never bit for bit. The bound is one ulp of [0.5, 1); it also covers
-    // the `cos(π/2)` = 6.1e-17 scalar part of an exact half-turn. (Author
-    // note from the round-2 differential: a stated property, not an
-    // accident.)
+    // reproduces the consensus of the same single observation to within
+    // `TYPED_ROTOR_TOLERANCE`, never bit for bit. Both are canonical, so
+    // they compare directly. (Review round 3, R3.7: the bound used to be
+    // "one ulp"; `(1, 2, 3, 1)` is five ulps off. R3.6: `(1, 5e-13, 0, 0)`
+    // came back the identity.)
     #[test]
-    fn typed_rotor_reproduces_the_consensus_to_rounding() {
+    fn typed_rotor_reproduces_the_consensus_within_the_bound() {
         let cases = [
             (0.0, 1.0, 0.0, 0.0),
             (1.0, 1.0, 0.0, 0.0),
@@ -223,13 +214,23 @@ mod tests {
             (0.3, -0.4, 0.5, 0.7),
             (0.9, 0.1, 0.2, 0.3),
             (1.0, 5e-9, 0.0, 0.0),
+            // Round 3: nontrivial, the other hemisphere, and tiny.
+            (1.0, 2.0, 3.0, 1.0),
+            (1.0, 9.0, 1.0, 5.0),
+            (-1.0, 1.0, 0.0, 0.0),
+            (-0.5, -0.5, -0.5, -0.5),
+            (0.0, -1.0, 0.0, 0.0),
+            (0.0, 0.0, 0.0, -1.0),
+            (0.0, -1.0, -1.0, 0.0),
+            (1.0, 5e-13, 0.0, 0.0),
+            (1.0, 0.0, 0.0, -5e-13),
         ];
         for (w, x, y, z) in cases {
             let q = RotorObservation { w, x, y, z };
-            let typed = from_amari_rotor(&q.to_amari_rotor().expect("a rotation"));
+            let typed = from_amari_rotor(&q.to_amari_rotor().expect("a rotation")).canonical();
             let mut set = ObservationSet::new();
             set.insert(Observation::new_rotor(Uuid::nil(), 0, q));
-            let consensus = rotor_consensus(&set).expect("a rotation");
+            let consensus = rotor_consensus(&set).expect("a rotation").canonical();
             for (name, t, c) in [
                 ("w", typed.w, consensus.w),
                 ("x", typed.x, consensus.x),
@@ -237,12 +238,106 @@ mod tests {
                 ("z", typed.z, consensus.z),
             ] {
                 assert!(
-                    (t - c).abs() <= f64::EPSILON,
-                    "({w:?}, {x:?}, {y:?}, {z:?}).{name}: typed {t:?}, consensus {c:?}"
+                    (t - c).abs() <= RotorObservation::TYPED_ROTOR_TOLERANCE,
+                    "({w:?}, {x:?}, {y:?}, {z:?}).{name}: typed {t:?}, consensus {c:?}, {} eps",
+                    (t - c).abs() / f64::EPSILON
                 );
             }
         }
     }
+
+    // A present axis is a rotation, at any size (review round 3, R3.6):
+    // `(1, 5e-13, 0, 0)` is `1e-12` radians about `e1`, and amari carries
+    // it exactly — down to the smallest subnormal, on every axis. It used
+    // to come back the identity.
+    #[test]
+    fn small_rotations_are_preserved_to_the_smallest_subnormal() {
+        for x in [5e-13, 1e-14, 1e-20, 1e-300, f64::from_bits(1)] {
+            for (w, xc, yc, zc, axis) in [
+                (1.0, x, 0.0, 0.0, "x"),
+                (1.0, 0.0, x, 0.0, "y"),
+                (1.0, 0.0, 0.0, x, "z"),
+            ] {
+                let q = RotorObservation {
+                    w,
+                    x: xc,
+                    y: yc,
+                    z: zc,
+                };
+                let typed = from_amari_rotor(&q.to_amari_rotor().expect("a rotation"));
+                assert_eq!(typed.w, 1.0, "{axis} = {x:e}");
+                assert_eq!(typed.x, xc, "{axis} = {x:e}");
+                assert_eq!(typed.y, yc, "{axis} = {x:e}");
+                assert_eq!(typed.z, zc, "{axis} = {x:e}");
+            }
+        }
+    }
+
+    /// Uniform in `[-0.5, 0.5)`, from a fixed seed.
+    #[allow(clippy::cast_precision_loss)] // 53 significant bits retained
+    fn uniform(state: &mut u64) -> f64 {
+        *state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        f64::from_bits((*state >> 11) | (0x3feu64 << 52)) - 1.5
+    }
+
+    // The bound holds away from the structured cases: 200 random
+    // observations drawn at each magnitude `2^k`, `k = -300..=300`, both
+    // hemispheres. Below about `2^-40` they are degenerate — under
+    // `NORMALIZATION_FLOOR`, `None` from the conversion and the consensus
+    // alike — and skipped, explicitly, with the number actually compared
+    // asserted. (Review round 3, R3.7.)
+    #[test]
+    fn typed_rotor_sweep_stays_within_the_bound() {
+        let mut state = 0x9E37_79B9_7F4A_7C15;
+        let (mut worst, mut compared, mut degenerate) = (0.0, 0usize, 0usize);
+        for k in -300..=300 {
+            let magnitude = 2f64.powi(k);
+            for _ in 0..200 {
+                let q = RotorObservation {
+                    w: uniform(&mut state) * magnitude,
+                    x: uniform(&mut state) * magnitude,
+                    y: uniform(&mut state) * magnitude,
+                    z: uniform(&mut state) * magnitude,
+                };
+                let mut set = ObservationSet::new();
+                set.insert(Observation::new_rotor(Uuid::nil(), 0, q));
+                let consensus = rotor_consensus(&set);
+                if q.is_degenerate() {
+                    assert!(
+                        consensus.is_none(),
+                        "the consensus agrees that {q:?} is degenerate"
+                    );
+                    assert!(q.to_amari_rotor().is_none(), "{q:?} is degenerate");
+                    degenerate += 1;
+                    continue;
+                }
+                let typed = from_amari_rotor(&q.to_amari_rotor().expect("a rotation")).canonical();
+                let consensus = consensus.expect("a rotation").canonical();
+                worst = [
+                    typed.w - consensus.w,
+                    typed.x - consensus.x,
+                    typed.y - consensus.y,
+                    typed.z - consensus.z,
+                ]
+                .iter()
+                .fold(worst, |m: f64, &d| m.max(d.abs()));
+                compared += 1;
+            }
+        }
+        println!(
+            "sweep: {compared} compared, {degenerate} degenerate, worst {:.2} eps",
+            worst / f64::EPSILON
+        );
+        assert!(compared >= 50_000, "{compared} observations compared");
+        assert!(
+            worst <= RotorObservation::TYPED_ROTOR_TOLERANCE,
+            "worst deviation {worst:e} = {:.2} eps",
+            worst / f64::EPSILON
+        );
+    }
+
     use amari_core::Vector;
 
     const SQRT2_2: f64 = std::f64::consts::FRAC_1_SQRT_2;

@@ -16,22 +16,40 @@ All notable changes to Cliffy are documented here. Format follows
   - `Multivector::magnitude()` → `coefficient_norm()` everywhere (the
     audit's vocabulary: the coefficient L2 norm is signature-independent
     and is NOT the signed metric quadratic form). **Not a pure rename in
-    value:** 0.24.1's `magnitude` computed `sqrt(|⟨A rev(A)⟩₀|)` with
-    operand pruning; 0.25.0's `coefficient_norm` is a scaled coefficient
-    L2. On ordinary inputs they differ by up to one ulp in either direction
-    (‖(1,2,3)‖: `3.7416573867739413` → `3.741657386773941`), and the rotor
-    conversions shift bits accordingly. Measured at `e51cb3e` against
-    `develop` with a differential harness: `Rotor::from_axis_angle` 0/36
-    changed; `Rotor::to_amari_rotor` 7/36 and
-    `RotorObservation::to_amari_rotor` 18/36 changed, every one by
-    rounding (≤ 16 ulp of a coefficient, or a ~1e-16 coefficient near
-    zero); `GeometricState::magnitude` 11/19 changed — 2 by rounding, 9
-    where `develop` printed `0.0` for norms below `1e-14` (the prune) and
-    the true norm is printed now. The parity *fixtures* stayed byte-stable
-    because their inputs lie where both agree. `GeometricState::magnitude()` is a
-    real `#[deprecated]` alias for one release cycle — **Rust only**: the
-    wasm export keeps the JS name `magnitude()` and delegates to
-    `coefficient_norm()`.
+    value:** 0.24.1's `magnitude` computed `sqrt(|⟨A rev(A)⟩₀|)` over a
+    geometric product that skipped every coefficient below `1e-14`;
+    0.25.0's `coefficient_norm` is a scaled coefficient L2. Measured with
+    the round-2 review's differential harness, `develop` (`9cc98eb`)
+    against #366 at `1324890` (library code identical at the final code
+    HEAD, `35554a6`):
+    - `Rotor::from_axis_angle`: 0/36 probe rotors changed.
+    - `Rotor::to_amari_rotor`: 7/36 rotors (18 coefficients) differ from
+      `develop`, all within 15 ulp. Against the exact conversion of the
+      same quaternion (80-digit oracle): 14 coefficients more accurate,
+      4 less (worst 1.9e-15 relative), 126 equal.
+    - `RotorObservation::to_amari_rotor`: 28/36 rotors (69 coefficients)
+      differ. 38 within 16 ulp; 10 where `develop` printed `0.0` — the
+      prune — for a coefficient of about `1e-9`; 20 at angles 0.1 and
+      `1e-6`, where `develop`'s `acos(w)` lost digits near `w = 1`
+      (4.4e-5 relative at `1e-6`), recovered here by `atan2(‖axis‖, w)`;
+      1 at angle π (scalar `-3.83e-16` → `6.12e-17`, the correctly
+      rounded `cos(π/2)`). Oracle: 58 more accurate, 75 equal, 11 less —
+      those 11 within 4.8e-16 relative.
+    - `GeometricState::magnitude` → `coefficient_norm`: 13/22 probe inputs
+      differ; with both results finite, 11/19 — one by rounding
+      (‖(1,2,3)‖ `3.7416573867739413` → `3.741657386773941`), one by
+      partial pruning on `develop` (`(1e-14, 1e-15, 0)`: `1e-14` →
+      `1.004987562112089e-14`), and nine where `develop` printed `0.0` for
+      a norm it pruned entirely (`5e-324` … `1e-15`) and the true norm is
+      printed now. The other two are overflow recoveries, `1e200` and
+      `1e300` (`inf` → finite). Over the 91,125 integer triples in
+      `0..=44`: 29,175 differ — 29,053 by one ulp, 122 by two, none more.
+    - The parity *fixture*'s 11 existing cases are byte-stable (their
+      inputs lie where both agree); one case was added (below).
+    `GeometricState::magnitude()` stays as a real `#[deprecated]` alias —
+    **Rust only**, with no `since` (the next release number is not
+    decided); the wasm export keeps the JS name `magnitude()` and
+    delegates to `coefficient_norm()`.
   - `Multivector::normalize()` removed upstream (CORE-07: it divided by the
     indefinite metric norm and pruned at 1e-14, scale-dependently). Each
     Cliffy site normalizes explicitly by coefficient norm, its policy
@@ -39,55 +57,109 @@ All notable changes to Cliffy are documented here. Format follows
     `cliffy_core::unit_coefficient_norm` (divide by the largest
     coefficient, then by the bounded norm). The one-step
     `mv * (1.0 / norm)` overflowed to NaN/inf for the smallest subnormals
-    and collapsed `(MAX, MAX, 0)` to zero. Policies: `GeometricState::
-    normalize` (`None` for the zero element and for non-finite input; no
-    tolerance), `Rotor::normalize` (identity), `reflection` (the normal is
-    rescaled before amari's typed `Vector::normalize`, whose naive metric
-    square lost the unit normal at `2e-162`; a zero or non-finite normal
-    falls back to the e1-plane — pre-existing, now tested), physics
-    `unit_or_zero` (zero); the generators keep a local helper behind their
-    own `> 0.1` guards.
-  - **`cliffy-alive` behaviour changes, stated:** the connection spring has
-    an explicit dead zone, `MIN_SEPARATION = 1e-14` — cells closer than
-    that exert no spring force. It used to be a side effect of the
-    algebra's prune; with the prune gone the same separation gave a
-    full-strength spring between cells at each other's position. The
-    velocity limit is now enforced for tiny velocities the prune used to
-    skip (with `max_velocity = 5e-16`: `1e-14` used to be clamped to
-    **zero** and `1e-15` left unclamped; both are `5e-16` now); a `Force`
-    whose direction vector is tiny is no longer annihilated (`develop`
-    gave a magnitude-1 force a zero direction); and colliding coincident
-    cells separate along the unit direction of their displacement instead
-    of staying stuck. The connection spring itself is bit-identical to
-    `develop` on all 11 probe separations (`5e-324` … `2`).
+    and collapsed `(MAX, MAX, 0)` to zero. Range safety is about the norm:
+    a coefficient with no representable value on the unit element rounds
+    to `0`, and the result's norm is within a few ulp of 1 (9 of the
+    review's 200,000 probes above one epsilon, none above two — a test
+    now). Policies: `GeometricState::normalize` (`None` for the zero
+    element and for non-finite input; no tolerance), `Rotor::normalize`
+    (identity), `reflection` (the normal is rescaled before amari's typed
+    `Vector::normalize`, whose naive metric square lost the unit normal at
+    `2e-162`; a zero or non-finite normal falls back to the e1-plane —
+    pre-existing for the zero normal, new for a non-finite one, where
+    `develop` returned `[NaN, 0, 0]`), physics `unit_or_zero` (zero); the
+    generators keep a local helper behind their own `> 0.1` guards.
+  - **`cliffy-alive`: one dead zone for every pair interaction.**
+    `MIN_SEPARATION = 1e-14` is the layer's one definition of
+    "coincident": cells at most that far apart exert no connection spring
+    and no local force, and are not resolved by collision — exactly and
+    nearly coincident alike. It used to be a side effect of the algebra's
+    prune (a displacement with every component below `1e-14` had magnitude
+    exactly `0` and failed every `distance > 0.0` gate); with the prune
+    gone those gates passed, and cells `1e-15` apart gained a full-strength
+    spring and local forces. Paired against `develop`: the spring is
+    bit-identical at all 13 probe separations (the eleven of round 1,
+    `0` … `1`, plus `next_up(1e-14)` and `2`), and collisions agree at
+    every axis-aligned separation. Local forces differ at exactly
+    `1e-14` only, where the component-wise prune did not apply and this
+    distance-based zone does. Both differ for diagonal displacements with
+    distance in `(1e-14, √2·1e-14]` whose components are all below
+    `1e-14`: `(7.1e-15, 7.1e-15)` gets no force and no collision
+    resolution there — the pruned normal left the pair stuck — and both
+    here. Also in `cliffy-alive`: the velocity limit
+    is enforced for tiny velocities the prune used to skip (with
+    `max_velocity = 5e-16`: `1e-14` used to be clamped to **zero** and
+    `1e-15` left unclamped; both are `5e-16` now), and a `Force` whose
+    direction vector is tiny is no longer annihilated (`develop` gave a
+    magnitude-1 force a zero direction).
+  - **Rotor observations are quaternions up to scale.**
+    `RotorObservation::as_unit` is the one normalization — the ordinary
+    path bit for bit, over- and underflow settled by the largest
+    component — and `is_degenerate` is its complement: the zero element,
+    a non-finite component, or a true norm below `1e-12`. So
+    `(0, MAX, MAX, 0)` is a 180° turn about `(1, 1, 0)`. On `develop` both
+    runtimes divided by its `inf` norm and returned the **identity rotor**
+    for an observation carrying that turn; round 1 of this PR refused it
+    as degenerate — which discarded a real rotation, and split Rust
+    (`null`) from TypeScript (identity) on accepted wire bytes. Round 2
+    settles it: the consensus, its result normalization, the typed
+    conversion and the wasm ingress all use `as_unit`, and
+    `cliffy-tsukoshi` ports it (`rotorAsUnit`, `isDegenerateRotor`); a
+    shared parity vector pins both runtimes bit for bit. The typed rotor
+    reproduces the consensus to rounding and no better (amari 0.25 has no
+    component-wise rotor constructor): one ulp in a component, a
+    `6.1e-17` scalar for an exact half-turn, `±0.0` signs — stated and
+    tested, not hidden.
   - Fallible rotor API: `Rotor::{from_bivector, from_axis_angle,
     to_rotation_matrix, apply_to_vector}` and `Multivector::exp()` return
     `Result`; test fixtures `.expect()`.
-    `RotorObservation::to_amari_rotor` returns `Option` — `None` for a
-    non-finite or non-normalizable observation rather than a fabricated
-    identity rotor (used by tests and conversions only; the projection path
-    works on plain quaternion components). `cliffy_core::Rotor::
+    `RotorObservation::to_amari_rotor` returns `Option` — `None` exactly
+    for a degenerate observation, never a fabricated identity rotor (used
+    by tests and conversions only; the projection path works on plain
+    quaternion components). `Rotor::from_axis_angle` normalizes its plane
+    robustly: the axis `(MAX, MAX, 0)` used to overflow to a rotor of norm
+    `6e-17` that mapped `e3` to `3.7e-33`. `cliffy_core::Rotor::
     to_amari_rotor` guards a non-finite plane or angle explicitly and
     documents its identity fallback: `Rotor` accepts arbitrary `GA3`
     without validating rotor structure, so that fallback is a sanitize,
     not an excluded case.
-  - **`delta.rs` repaired** (round-1 review, P1). The untagged
-    `compute_delta_compressed` returned an additive difference tagged
-    `Compressed` for near-zero states — so `0 → 2` stayed `0` — and
-    overflowed for large ratios; the `exp` fallback this PR first added
-    then *added a log-space payload to the state* (`1e-9 → exp(710)·1e-9`
-    came back as `710.000000001`). Now `StateDelta::between` chooses the
-    encoding while both states are in hand — the one that reconstructs the
-    target more faithfully, additive winning ties; compressed is taken only
-    where it beats additive, the cancellation cases (`1 → 1e-20`, whose
-    additive delta is `-1.0`). `apply_delta` and `DeltaBatch::apply_to`
-    return `Result` and never mutate on failure;
-    `GeometricStore::append_operation` refuses an inapplicable delta before
-    recording anything; `get_current_state` / `recover_state` report a
-    failing replay instead of hiding it. `Compressed` has the **same
-    payload size** as `Additive` and is kept for parity with tsukoshi's
-    `DeltaEncoding`; that mirror carries the same defect and is a
-    follow-up.
+  - **`delta.rs` repaired** (review rounds 1 and 2). `StateDelta::between`
+    returns `Result`: it chooses the encoding that reconstructs the target
+    — every coefficient within `FIDELITY_TOLERANCE` (1e-10, relative to
+    the target's largest coefficient; additive wins ties; compressed only
+    where the difference cancels, as `1 → 1e-20`) — or refuses the pair
+    (`DeltaApplyError::Unrepresentable`). Refused: a sign change the
+    difference cannot carry (`1.1e308 → -8e307` reconstructed `+8e307`), a
+    difference that overflows (`MAX → -MAX`, whose serialized `inf` did
+    not even decode), a factor with no `f64` (`1e300 → 1e-26`), a direction
+    change under cancellation (`1 → (1e-20, 5e-21, 0)`), a non-finite
+    state. There is no absolute source floor (it used to choose the
+    additive form for `1e-11 → 1e-20`, 210,911,779 ulp off, where the log
+    form is 4 ulp off). `apply_delta` and `DeltaBatch::apply_to` return
+    `Result` and never mutate on failure: an additive sum that overflows,
+    or a compressed factor that is not a normal `f64` — `exp(-750)` is
+    `0.0` and silently rescaled `1e300` to `0.0`; `exp(710)` overflows.
+    `Compressed` has the **same serialized size** as `Additive`, and no
+    per-component, bit-exact, few-ulp or smaller-payload guarantee is
+    made for it; it is kept for parity with tsukoshi's `DeltaEncoding`,
+    and `Multiplicative` is never selected by `between`. The tsukoshi
+    `applyDelta` is still infallible (BACKLOG).
+  - **The store's log is its only source of truth** (review round 2).
+    `MemoryStore` no longer caches a current state beside the log;
+    `get_current_state` and `recover_state` replay snapshot + log every
+    time. `append_operation` validates the delta against the replayed
+    state *before* recording it, and refuses with `DeltaApplyError::NoState`
+    while the store holds no snapshot (an unseeded append used to be
+    recorded, then vanish — or fail — at compaction). `compact()` snapshots
+    the replayed state with a covering clock and never clears the log on a
+    failed replay (it used to write `2` for `1 + 1 + 1`).
+    **Breaking for implementors and callers of `GeometricStore`:**
+    `fn append_operation(&mut self, delta: StateDelta) -> Result<(), DeltaApplyError>`
+    (was `()`); `MemoryStore::get_current_state(&self) -> Result<Option<GA3>, DeltaApplyError>`
+    and `recover_state(store) -> Result<Option<RecoveryResult>, DeltaApplyError>`
+    (were `Option<…>`). Implementors return the replay's verdict; callers
+    handle `Err` — an unseeded store is seeded with `save_snapshot` first.
+    `MemoryStore` is the only in-workspace implementor.
   - `amari-flynn`: `verify_probability_bound` → `verify_violation_bound`.
     What is preserved is the **frame** — the predicate is true on failure,
     the comparison direction is the same. The estimator is not: 0.25
@@ -102,33 +174,39 @@ All notable changes to Cliffy are documented here. Format follows
     routes through the Hoeffding obligation's Monte Carlo path, which
     ignores the predicate and called an always-failing invariant
     `Verified`. A zero sample count panics at Cliffy's boundary, documented
-    (`verify(0)` used to return a vacuously verified report).
+    (`verify(0)` used to return a vacuously verified report). A rare
+    invariant's `verified` is the estimator's verdict and nothing else
+    (round 2): the raw `failure_rate < bound` comparison used to be OR-ed
+    in, by which one clean sample "verified" any bound — at confidence
+    `0.0`, beside an `Inconclusive` verdict.
+  - **The wasm32 test lane runs** (review round 2). The integration target
+    had 16 compile errors on `develop` (one more at this PR's first head)
+    and registered zero tests; both browser steps in CI exited 1 behind a
+    green job (`continue-on-error`). Fixed, converted to
+    `#[wasm_bindgen_test]`, the soft-fail removed from both CI steps; four
+    tests that had asserted nothing now assert. A unit-sphere projection
+    lands on the sphere for a multi-`MAX` point through both surfaces —
+    `cliffy_test::unit_sphere().project` and `cliffy_wasm::unit_sphere()
+    .project` returned the zero vector — and for a `1e-200` point, which
+    came back unprojected.
   - `Vector::mv` is private; test code uses `as_multivector()`.
-- **Fixed (author-found during round-1 triage, same class as F7):** the
-  rotor degeneracy guard was `norm < 1e-12`, which a non-finite norm falls
-  through. `(0, MAX, MAX, 0)` has norm `inf`; `rotor_consensus` divided by
-  it, got four zeros, and returned the **identity rotor** from an
-  observation carrying no rotation; the wasm ingress `observeRotor` recorded
-  the zero quaternion, and a NaN component would have poisoned the
-  consensus. One predicate, `RotorObservation::is_degenerate` (below the
-  floor **or not finite**), now gates the consensus, the result
-  normalization and the ingress (which refuses with its own message).
-  Ordinary inputs are bit-identical — the parity fixtures pin them.
-  Pre-existing on `develop`; the tsukoshi mirror carries the same hole
-  (BACKLOG).
-- Adoption evidence: **346 nextest + 32 doctests green on the pinned
-  nightly AND stable (1.101.0)** (was 313 before the round-1 fixes; +33
-  tests, plus one wasm-gated binding test for the CI browser suite), clippy `-D warnings --all-targets --all-features` both lanes,
-  parity fixtures **byte-stable** (`f61c743…` / `5f224136…`), rustdoc 0
-  warnings. The fixtures cover the wire path only; the bit-level changes
-  above were measured with a differential harness against `develop` and
-  are expected consequences of the scaled L2, the pruning removal and the
-  corrected exponential — documented here, not denied.
+- Adoption evidence at code HEAD `35554a6`: **360 nextest + 32 doctests
+  green on the pinned nightly AND stable (1.101.0)** (313 on `develop`),
+  clippy `-D warnings --all-targets --all-features` both lanes, rustdoc
+  `-D warnings` both lanes, **wasm lane in headless Chrome and Firefox —
+  lib 2/2 and integration 44/44 in each, zero rustc warnings on the
+  wasm32 target**, `cliffy-tsukoshi` typecheck + build + 174 vitest, the
+  examples workspace typecheck + 13 builds, `create-cliffy` build. Parity
+  fixture `observation-set-parity.json`: 11 cases byte-stable, one added
+  (`rotor_scale_invariant`) — md5 `f61c743…` → `680b14bd…`;
+  `ts-emitted-wire.json` `5f224136…` unchanged. The bit-level changes
+  above were measured with the review's differential harness and an exact
+  oracle; they are documented here, not denied.
 - Stable-lane lint repairs required by clippy 1.101.0 on code this change
   does not otherwise touch (behaviour-identical): `ui_organism.rs` index
-  loops iterate the grid directly (`needless_range_loop`), the
+  loops iterate the grid directly (`needless_range_loop`), and the
   `propagation` bench moves its tick counter into the subscription
-  (`redundant_clone`), and the `#[deprecated]` alias states `since`.
+  (`redundant_clone`).
 
 ### Removed (breaking — Phase 2 WS0, the salvage reaches tsukoshi)
 

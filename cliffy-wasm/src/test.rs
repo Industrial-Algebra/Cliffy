@@ -366,6 +366,18 @@ impl Manifold {
         let point = GA3::from_coefficients(coeffs.to_vec());
         let dist = self.distance_internal(&point);
 
+        if dist.is_nan() {
+            // A point with a `NaN` coefficient is on no manifold, and has
+            // no distance to report: say so, with `INFINITY` as the
+            // distance.
+            return TestResult::fail_with_distance(
+                f64::INFINITY,
+                &format!(
+                    "Point has a NaN coefficient, so it is not on manifold '{}'",
+                    self.name
+                ),
+            );
+        }
         if dist < self.tolerance {
             TestResult::pass()
         } else {
@@ -373,11 +385,16 @@ impl Manifold {
         }
     }
 
+    /// Largest constraint distance; `NaN` when the point has a `NaN`
+    /// coefficient
+    ///
+    /// `f64::max` ignores a `NaN` operand, which measured a point with a
+    /// `NaN` coefficient at distance `0` — on every manifold.
     fn distance_internal(&self, point: &GA3) -> f64 {
         self.constraints
             .iter()
             .map(|c| Self::constraint_distance(c, point))
-            .fold(0.0, f64::max)
+            .fold(0.0, furthest)
     }
 
     fn constraint_distance(constraint: &ConstraintType, point: &GA3) -> f64 {
@@ -430,12 +447,16 @@ impl Manifold {
                     // Norm `0` or `inf` (under- or overflow at a tiny or
                     // huge scale), or the zero point: rescale by the
                     // largest coefficient first; nothing to project when
-                    // that is zero or not finite.
-                    let largest = (0..8).map(|i| point.get(i).abs()).fold(0.0, f64::max);
+                    // that is zero or not finite. Divide each coefficient
+                    // by the largest: the reciprocal `1.0 / largest`
+                    // overflows to `inf` once `largest` is subnormal, and
+                    // turned the projection into NaNs.
+                    let largest = (0..8).map(|i| point.get(i).abs()).fold(0.0, furthest);
                     if !largest.is_finite() || largest == 0.0 {
                         return point.clone();
                     }
-                    let scaled = point * (1.0 / largest);
+                    let scaled =
+                        GA3::from_coefficients((0..8).map(|i| point.get(i) / largest).collect());
                     let scaled_mag = scaled.coefficient_norm();
                     scaled * (*target / scaled_mag)
                 }
@@ -474,6 +495,15 @@ impl Manifold {
                 ])
             }
         }
+    }
+}
+
+/// The larger of two constraint distances; `NaN` when either is `NaN`
+fn furthest(acc: f64, distance: f64) -> f64 {
+    match acc.partial_cmp(&distance) {
+        Some(std::cmp::Ordering::Less) => distance,
+        Some(_) => acc,
+        None => f64::NAN,
     }
 }
 
@@ -747,5 +777,35 @@ mod tests {
             0.0,
         ])));
         assert!(sphere.contains(&sphere.project(&[0.0, 1e-200, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,])));
+    }
+
+    // Round 3, R3.1–R3.2: the fallback multiplied by `1.0 / largest`, which
+    // is `inf` for a subnormal `largest`, and the `f64::max` reduction
+    // dropped NaN — a NaN point measured distance `0` and verified `Pass`.
+    #[test]
+    fn subnormal_projection_is_finite_and_non_finite_points_fail() {
+        let sphere = unit_sphere();
+        for magnitude in [f64::from_bits(1), 1e-309] {
+            let projected = sphere.project(&[0.0, magnitude, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+            assert_eq!(
+                projected,
+                vec![0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                "{magnitude:e}"
+            );
+            assert!(sphere.contains(&projected), "{magnitude:e}");
+            assert!(sphere.verify(&projected).is_pass(), "{magnitude:e}");
+        }
+
+        let nan = [0.0, f64::NAN, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        assert!(!sphere.contains(&nan));
+        assert!(sphere.distance(&nan).is_nan());
+        let result = sphere.verify(&nan);
+        assert!(result.is_fail());
+        let error = result.error().expect("a failure carries its error");
+        assert_eq!(error.distance(), f64::INFINITY);
+
+        let inf = [0.0, f64::INFINITY, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        assert!(!sphere.contains(&inf));
+        assert!(sphere.verify(&inf).is_fail());
     }
 }

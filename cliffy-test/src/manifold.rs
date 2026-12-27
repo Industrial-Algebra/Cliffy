@@ -67,12 +67,16 @@ impl Manifold {
             .all(|c| c.distance(point) < self.tolerance)
     }
 
-    /// Calculate distance from the manifold
+    /// Calculate distance from the manifold: the largest constraint distance
+    ///
+    /// `NaN` when the point has a `NaN` coefficient. `inf` when a constraint
+    /// distance overflows.
+    #[must_use]
     pub fn distance(&self, point: &GA3) -> f64 {
         self.constraints
             .iter()
             .map(|c| c.distance(point))
-            .fold(0.0, f64::max)
+            .fold(0.0, furthest)
     }
 
     /// Project a point onto the manifold
@@ -103,6 +107,20 @@ impl Manifold {
     #[allow(clippy::arithmetic_side_effects)] // GA domain arithmetic: custom Multivector operators, pure and panic-free
     pub fn verify(&self, point: &GA3) -> TestResult {
         let dist = self.distance(point);
+        if dist.is_nan() {
+            // A point with a `NaN` coefficient is on no manifold, and has
+            // no distance to report: say so, with `INFINITY` as the
+            // distance.
+            let mut error = GeometricError::from_multivector(
+                point,
+                format!(
+                    "Point has a NaN coefficient, so it is not on manifold '{}'",
+                    self.name
+                ),
+            );
+            error.distance = f64::INFINITY;
+            return TestResult::Fail(error);
+        }
         if dist < self.tolerance {
             TestResult::Pass
         } else {
@@ -115,6 +133,18 @@ impl Manifold {
             error.distance = dist;
             TestResult::Fail(error)
         }
+    }
+}
+
+/// The larger of two constraint distances; `NaN` when either is `NaN`
+///
+/// `f64::max` ignores a `NaN` operand, which measured a point with a
+/// `NaN` coefficient at distance `0` — on every manifold.
+fn furthest(acc: f64, distance: f64) -> f64 {
+    match acc.partial_cmp(&distance) {
+        Some(std::cmp::Ordering::Less) => distance,
+        Some(_) => acc,
+        None => f64::NAN,
     }
 }
 
@@ -157,12 +187,14 @@ impl ManifoldConstraint for MagnitudeConstraint {
             // zero. Rescale by the largest coefficient first: the scaled
             // point has a norm in `[1, 2]` and the projection is exact in
             // direction. Nothing to project when that coefficient is zero
-            // or not finite.
-            let largest = (0..8).map(|i| point.get(i).abs()).fold(0.0, f64::max);
+            // or not finite. Divide each coefficient by the largest: the
+            // reciprocal `1.0 / largest` overflows to `inf` once `largest`
+            // is subnormal, and turned the projection into NaNs.
+            let largest = (0..8).map(|i| point.get(i).abs()).fold(0.0, furthest);
             if !largest.is_finite() || largest == 0.0 {
                 return point.clone();
             }
-            let scaled = point * (1.0 / largest);
+            let scaled = GA3::from_coefficients((0..8).map(|i| point.get(i) / largest).collect());
             let scaled_mag = scaled.coefficient_norm();
             scaled * (self.target / scaled_mag)
         }
@@ -340,6 +372,47 @@ mod tests {
         let zero = vector(0.0, 0.0, 0.0);
         let coeffs = |m: &GA3| (0..8).map(|i| m.get(i).to_bits()).collect::<Vec<_>>();
         assert_eq!(coeffs(&sphere.project(&zero)), coeffs(&zero));
+    }
+
+    // Subnormal scales and non-finite points (review round 3, R3.1–R3.2).
+    // The rescaling fallback multiplied by `1.0 / largest`, which is `inf`
+    // once `largest` is subnormal (below about `5.6e-309`): the minimum
+    // subnormal and `1e-309` both projected to three NaNs. And the distance
+    // reduction folded with `f64::max`, which ignores a NaN operand, so a
+    // point with a NaN coefficient measured distance `0` and verified
+    // `Pass`.
+    #[test]
+    fn subnormal_points_project_and_non_finite_points_are_off_the_manifold() {
+        let sphere = unit_sphere();
+        for magnitude in [f64::from_bits(1), 1e-309] {
+            let projected = sphere.project(&vector(magnitude, 0.0, 0.0));
+            let coeffs: Vec<f64> = (0..8).map(|i| projected.get(i)).collect();
+            assert_eq!(
+                coeffs,
+                vec![0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                "{magnitude:e}"
+            );
+            assert!(sphere.contains(&projected), "{magnitude:e}");
+            assert!(matches!(sphere.verify(&projected), TestResult::Pass));
+        }
+
+        for coefficient in [f64::NAN, f64::INFINITY] {
+            let point = vector(coefficient, 0.0, 0.0);
+            assert!(!sphere.contains(&point), "{coefficient}");
+            assert!(
+                matches!(sphere.verify(&point), TestResult::Fail(_)),
+                "{coefficient}"
+            );
+        }
+
+        // A NaN point has no distance to report: the reduction must not
+        // drop the NaN and answer `0`, and the failure reports `INFINITY`.
+        let nan = vector(f64::NAN, 0.0, 0.0);
+        assert!(sphere.distance(&nan).is_nan());
+        match sphere.verify(&nan) {
+            TestResult::Fail(error) => assert_eq!(error.distance, f64::INFINITY),
+            other => panic!("a NaN point verified as {other:?}"),
+        }
     }
 
     #[test]

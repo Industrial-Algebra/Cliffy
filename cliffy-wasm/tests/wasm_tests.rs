@@ -839,3 +839,44 @@ fn test_init() {
     init();
     assert_eq!(version(), env!("CARGO_PKG_VERSION"));
 }
+
+// ============================================================================
+// Manifold Tests (review round 3, R3.1–R3.2)
+// ============================================================================
+
+// Through the published surface: a subnormal point projects to a finite
+// unit vector (the fallback used to multiply by `1.0 / largest`, `inf` for
+// a subnormal largest coefficient), and a NaN point is never on the
+// manifold (the distance reduction used to drop the NaN and answer `0`).
+#[wasm_bindgen_test]
+fn test_manifold_subnormal_projection_and_non_finite_points() {
+    use cliffy_wasm::unit_sphere;
+
+    let sphere = unit_sphere();
+    for magnitude in [f64::from_bits(1), 1e-309] {
+        let projected = sphere.project(&[0.0, magnitude, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        assert_eq!(
+            projected,
+            vec![0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            "{magnitude:e}"
+        );
+        assert!(sphere.contains(&projected), "{magnitude:e}");
+        assert!(sphere.verify(&projected).is_pass(), "{magnitude:e}");
+    }
+
+    let nan = [0.0, f64::NAN, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    assert!(!sphere.contains(&nan));
+    assert!(sphere.distance(&nan).is_nan());
+    let result = sphere.verify(&nan);
+    assert!(
+        result.is_fail(),
+        "a NaN point verified as {}",
+        result.to_string_js()
+    );
+    let error = result.error().expect("a failure carries its error");
+    assert_eq!(error.distance(), f64::INFINITY);
+
+    let inf = [0.0, f64::INFINITY, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    assert!(!sphere.contains(&inf));
+    assert!(sphere.verify(&inf).is_fail());
+}

@@ -156,8 +156,7 @@ impl GeometricState {
     }
 
     /// Alias for [`coefficient_norm`](Self::coefficient_norm).
-    ///
-    /// #[deprecated = "name implied a metric magnitude; use `coefficient_norm` — the audit (amari CORE-07) made the distinction load-bearing"]
+    #[deprecated = "the name implied a metric magnitude; use `coefficient_norm` — the audit (amari CORE-07) made the distinction load-bearing"]
     #[must_use]
     pub fn magnitude(&self) -> f64 {
         self.coefficient_norm()

@@ -204,6 +204,45 @@ mod tests {
     // f64 constants — approximations would defeat the point.
 
     use super::*;
+
+    // The typed rotor is the exponential image of the observation's angle
+    // and axis — amari 0.25 has no component-wise rotor constructor — so it
+    // reproduces the consensus of the same single observation to rounding,
+    // never bit for bit. The bound is one ulp of [0.5, 1); it also covers
+    // the `cos(π/2)` = 6.1e-17 scalar part of an exact half-turn. (Author
+    // note from the round-2 differential: a stated property, not an
+    // accident.)
+    #[test]
+    fn typed_rotor_reproduces_the_consensus_to_rounding() {
+        let cases = [
+            (0.0, 1.0, 0.0, 0.0),
+            (1.0, 1.0, 0.0, 0.0),
+            (0.6, 0.8, 0.0, 0.0),
+            (0.0, f64::MAX, f64::MAX, 0.0),
+            (0.0, 1e200, 1e200, 0.0),
+            (0.3, -0.4, 0.5, 0.7),
+            (0.9, 0.1, 0.2, 0.3),
+            (1.0, 5e-9, 0.0, 0.0),
+        ];
+        for (w, x, y, z) in cases {
+            let q = RotorObservation { w, x, y, z };
+            let typed = from_amari_rotor(&q.to_amari_rotor().expect("a rotation"));
+            let mut set = ObservationSet::new();
+            set.insert(Observation::new_rotor(Uuid::nil(), 0, q));
+            let consensus = rotor_consensus(&set).expect("a rotation");
+            for (name, t, c) in [
+                ("w", typed.w, consensus.w),
+                ("x", typed.x, consensus.x),
+                ("y", typed.y, consensus.y),
+                ("z", typed.z, consensus.z),
+            ] {
+                assert!(
+                    (t - c).abs() <= f64::EPSILON,
+                    "({w:?}, {x:?}, {y:?}, {z:?}).{name}: typed {t:?}, consensus {c:?}"
+                );
+            }
+        }
+    }
     use amari_core::Vector;
 
     const SQRT2_2: f64 = std::f64::consts::FRAC_1_SQRT_2;

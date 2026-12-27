@@ -184,6 +184,17 @@ impl RotorObservation {
     /// observation the consensus would skip. Everything else is a rotation:
     /// a scaled identity is the identity, a `(0, MAX, MAX, 0)` is a 180°
     /// turn. The conversion never fabricates a rotor.
+    ///
+    /// # Not bit-identical to the consensus
+    ///
+    /// amari 0.25 has no component-wise rotor constructor — every public
+    /// one goes through the exponential of a bivector — so the typed rotor
+    /// is the trigonometric image of the observation's angle and axis. It
+    /// reproduces the unit quaternion to rounding, and no better: at most
+    /// one ulp in a component; the scalar part of an exact half-turn is
+    /// `cos(π/2)` = `6.1e-17`, where the consensus has `0.0`; and the signs
+    /// of zero components may differ (`-0.0` against `0.0`). The projection
+    /// path never goes through this conversion.
     #[must_use]
     pub fn to_amari_rotor(&self) -> Option<Rotor<3, 0, 0>> {
         let unit = self.as_unit()?;

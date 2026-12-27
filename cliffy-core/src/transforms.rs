@@ -295,7 +295,9 @@ impl Versor {
     ///
     /// A zero or non-finite normal is a caller error: the reflection falls
     /// back to the e1-plane so the versor stays valid rather than dividing
-    /// by zero (pre-existing behavior, tested).
+    /// by zero. The fallback for the ZERO normal is pre-existing behavior;
+    /// for a non-finite one it is new — `develop` returned `[NaN, 0, 0]`
+    /// for `(INFINITY, 1, 0)` (round 2, R2.18). Tested.
     #[must_use]
     pub fn reflection(normal_x: f64, normal_y: f64, normal_z: f64) -> Self {
         let largest = normal_x.abs().max(normal_y.abs()).max(normal_z.abs());

@@ -43,8 +43,11 @@ use uuid::Uuid;
 ///
 /// Deltas can be represented in different forms for efficiency:
 /// - `Additive`: Simple difference (to - from)
-/// - `Multiplicative`: Versor/rotor transformation
-/// - `Compressed`: Log-space representation for smaller payloads
+/// - `Multiplicative`: Versor/rotor transformation (never selected by
+///   [`StateDelta::between`])
+/// - `Compressed`: log-space rescale, for pairs where the difference
+///   cancels — same serialized size as `Additive`, a few ulp through
+///   log/exp
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StateDelta {
     /// The delta transformation
@@ -65,7 +68,10 @@ pub struct StateDelta {
 pub enum DeltaEncoding {
     /// Simple additive delta: result = state + delta
     Additive,
-    /// Multiplicative (sandwich) delta: result = delta * state * reverse(delta)
+    /// Multiplicative (sandwich) delta: result = delta * state * reverse(delta).
+    ///
+    /// [`StateDelta::between`] never selects it; it is kept for parity with
+    /// tsukoshi's `DeltaEncoding` and for callers who build one by hand.
     Multiplicative,
     /// Compressed log-space: result = exp(delta) * state, where `delta` is
     /// the scalar `ln(‖to‖) - ln(‖from‖)`.
@@ -561,6 +567,14 @@ mod tests {
             Refused,
         ));
         cases.push((GA3::scalar(1e308), GA3::scalar(f64::MAX), Additive));
+        // Round 2, R2.11: `1 -> (1e-20, 5e-21, 0)` selected `Compressed` —
+        // the largest absolute error improved while an exactly additive
+        // component disappeared. Not a rescale: refused.
+        cases.push((
+            v(1.0, 0.0, 0.0),
+            GA3::from_coefficients(vec![0.0, 1e-20, 5e-21, 0.0, 0.0, 0.0, 0.0, 0.0]),
+            Refused,
+        ));
         for (from, to, expected) in &cases {
             let built = StateDelta::between(from, to, VectorClock::new(), VectorClock::new(), node);
             let got = match &built {

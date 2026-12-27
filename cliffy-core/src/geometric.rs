@@ -23,19 +23,31 @@ pub type GA3 = Multivector<3, 0, 0>;
 /// Number of coefficients in a GA3 multivector.
 const GA3_COEFFICIENTS: usize = 8;
 
-/// Scale a multivector to unit coefficient norm, without overflow or
-/// underflow, across the whole `f64` range.
+/// Scale a multivector to unit coefficient norm. The NORM is computed
+/// without overflow or underflow, across the whole `f64` range.
 ///
 /// Returns `None` for the exact zero element and for any element with a
 /// non-finite coefficient — neither has a unit scaling. Callers state
 /// their own policy for `None` (leave unchanged, identity, zero).
 ///
+/// # What is and is not guaranteed
+///
+/// - Range safety is about the norm. The largest coefficient becomes
+///   exactly `±1` and no coefficient overflows; a coefficient smaller
+///   than the largest by more than the `f64` range has no representable
+///   value on the unit element and rounds to `0` — `(MAX, 5e-324, 1e-300)`
+///   gives exactly `e1`, which is its correctly rounded unit vector.
+/// - The result's coefficient norm is within a few ulps of `1`, not
+///   exactly `1`: over 200,000 deterministic probes with integer
+///   coefficients in `0..100`, 9 deviated by more than `f64::EPSILON`
+///   and none by more than `2 * f64::EPSILON` (round 2, R2.17).
+///
 /// amari-core 0.25 removed `Multivector::normalize` (CORE-07: it divided
 /// by the indefinite metric norm and pruned at a scale-dependent `1e-14`).
 /// This replacement normalizes by the signature-independent coefficient
-/// norm in two steps: divide by the largest-magnitude coefficient — so the
-/// largest becomes exactly `±1` and nothing overflows or underflows — then
-/// divide by that bounded element's norm, which lies in `[1, 2√2]`.
+/// norm in two steps: divide by the largest-magnitude coefficient — so
+/// the largest becomes exactly `±1` and nothing overflows — then divide
+/// by that bounded element's norm, which lies in `[1, 2√2]`.
 /// The one-step form `mv * (1.0 / mv.coefficient_norm())` is not safe: the
 /// reciprocal overflows for the smallest subnormals (`1.0 / 5e-324` is
 /// `inf`, so the result is NaN/inf) and the norm itself overflows for
@@ -384,6 +396,69 @@ mod tests {
             all_bits(&v),
             all_bits(&[0.0, 0.6, 0.8, 0.0, 0.0, 0.0, 0.0, 0.0])
         );
+    }
+
+    // Range safety is about the NORM. `(MAX, 5e-324, 1e-300)`: the two
+    // small coefficients have no representable value on the unit element
+    // (`5e-324 / MAX` is far below the smallest subnormal) and round to 0,
+    // which is the correctly rounded unit vector — exactly `e1`. The old
+    // wording, "nothing overflows or underflows", claimed more than this.
+    // (Round 2, R2.17.)
+    #[test]
+    fn test_unit_coefficient_norm_unrepresentable_components_round_to_zero() {
+        let got = unit(&GA3::from_coefficients(vec![
+            0.0,
+            f64::MAX,
+            f64::from_bits(1),
+            0.0,
+            1e-300,
+            0.0,
+            0.0,
+            0.0,
+        ]))
+        .unwrap();
+        assert_eq!(
+            all_bits(&got),
+            all_bits(&[0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+        );
+    }
+
+    // Accuracy is a few ulps, not exact. This element's unit scaling has
+    // coefficient norm `1.0000000000000004` — 2 ulps above 1. (Round 2,
+    // R2.17.)
+    #[test]
+    fn test_unit_coefficient_norm_accuracy_is_a_few_ulps() {
+        let worst_case = [98.0, 89.0, 58.0, 84.0, 80.0, 58.0, 18.0, 37.0];
+        let u = unit_coefficient_norm(&GA3::from_coefficients(worst_case.to_vec())).unwrap();
+        assert!((u.coefficient_norm() - 1.0).abs() <= 2.0 * f64::EPSILON);
+
+        // The reviewer's deterministic stress (review round 2): 200,000
+        // eight-coefficient probes, integer coefficients in `0..100`.
+        // Measured: 9 above one epsilon, none above two.
+        let mut seed = 3_u64;
+        let mut worst = 0.0_f64;
+        let mut above_one_epsilon = 0;
+        for _ in 0..200_000 {
+            let coefficients: Vec<f64> = (0..8)
+                .map(|_| {
+                    seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                    ((seed >> 32) % 100) as f64
+                })
+                .collect();
+            let Some(u) = unit_coefficient_norm(&GA3::from_coefficients(coefficients)) else {
+                continue; // the all-zero probe
+            };
+            let deviation = (u.coefficient_norm() - 1.0).abs() / f64::EPSILON;
+            if deviation > 1.0 {
+                above_one_epsilon += 1;
+            }
+            worst = worst.max(deviation);
+        }
+        assert!(
+            worst <= 2.0,
+            "worst deviation {worst} epsilons over 200,000 probes"
+        );
+        assert_eq!(above_one_epsilon, 9);
     }
 
     #[test]

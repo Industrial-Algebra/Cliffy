@@ -156,8 +156,16 @@ impl GeometricState {
     }
 
     /// Alias for [`coefficient_norm`](Self::coefficient_norm).
+    // No `since`: the next release number is not decided, and a deprecation
+    // that names one asserts a release decision nobody has made; `0.4.0`
+    // is already published without it. The workspace's pedantic policy
+    // requires `since`, and `TBD` fails its `deprecated_semver` sibling —
+    // so the requirement is lifted here, for this item, until a release
+    // number is set. Stable 1.101 knows the lint; the pinned nightly
+    // predates it, hence `unknown_lints` — drop both when `since` returns.
+    // (Round 2, R2.21.)
+    #[allow(unknown_lints, clippy::deprecated_attributes_without_since)]
     #[deprecated(
-        since = "0.5.0",
         note = "the name implied a metric magnitude; use `coefficient_norm` — the audit (amari CORE-07) made the distinction load-bearing"
     )]
     #[must_use]

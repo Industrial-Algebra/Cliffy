@@ -104,8 +104,12 @@ impl RotorObservation {
         self.dot(self).sqrt()
     }
 
-    /// An observation whose true norm is below this carries no rotation a
-    /// consumer should use. The consensus contract's "degenerate" floor.
+    /// An observation whose computed norm is below this carries no
+    /// rotation a consumer should use. The consensus contract's
+    /// "degenerate" floor — on the norm as binary64 computes it, so an
+    /// observation whose true norm is just under it is accepted when the
+    /// rounded norm is not: `(9.999999999999998e-13, 1.66e-20, 0, 0)`
+    /// (review round 3, R3.19).
     pub const NORMALIZATION_FLOOR: f64 = 1e-12;
 
     /// How far, coefficient by coefficient, [`Self::to_amari_rotor`]'s
@@ -144,8 +148,8 @@ impl RotorObservation {
     }
 
     /// This observation as a unit quaternion, or `None` when it carries no
-    /// rotation: the zero element, any non-finite component, or a true norm
-    /// below [`Self::NORMALIZATION_FLOOR`].
+    /// rotation: the zero element, any non-finite component, or a computed
+    /// norm below [`Self::NORMALIZATION_FLOOR`].
     ///
     /// A rotor observation is a quaternion *up to scale* — that is the
     /// consensus's contract, and it normalizes — so a finite, nonzero

@@ -225,9 +225,12 @@ impl ObservationSet {
     /// # Errors
     ///
     /// Returns a `JsValue` when `node_id` is not a valid UUID, `seq` is
-    /// not a non-negative integer, or the quaternion is degenerate
-    /// (norm below `1e-12`) or not normalizable (its norm is not finite —
-    /// components too large, or a non-finite component).
+    /// not a non-negative integer, or the quaternion is degenerate: the
+    /// zero quaternion, a non-finite component, or a computed norm below
+    /// `1e-12`. A finite nonzero quaternion is a rotation at any scale —
+    /// components as large as `f64::MAX` are accepted, and `(0, MAX, MAX,
+    /// 0)` is a 180° turn (review round 3, R3.15: this said they were
+    /// refused).
     #[wasm_bindgen(js_name = observeRotor)]
     pub fn observe_rotor(
         &mut self,
@@ -330,8 +333,9 @@ fn f64_to_seq(seq: f64) -> Result<u64, JsValue> {
 /// f64 quadruple → unit rotor observation, or the reason it is refused.
 ///
 /// Refuses what `RotorObservation::is_degenerate` says carries no
-/// rotation: a non-finite component, the zero quaternion, or a true norm
-/// below the `1e-12` floor. A finite nonzero quaternion is a rotation at
+/// rotation: a non-finite component, the zero quaternion, or a computed
+/// norm below the `1e-12` floor — the floor is on the norm as binary64
+/// computes it. A finite nonzero quaternion is a rotation at
 /// any scale and is normalized robustly — `(0, MAX, MAX, 0)` is a 180°
 /// turn, where dividing by its naive norm (`inf`) used to record four
 /// zeros. Pure — testable on non-wasm hosts.

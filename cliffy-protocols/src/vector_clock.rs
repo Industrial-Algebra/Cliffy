@@ -35,6 +35,10 @@ impl VectorClock {
         }
     }
 
+    /// Whether this clock is strictly before `other`: no entry of this
+    /// clock is greater than `other`'s, and at least one is smaller. Two
+    /// concurrent clocks are not before each other — the non-strict order
+    /// is [`at_or_before`](Self::at_or_before).
     #[must_use]
     pub fn happens_before(&self, other: &Self) -> bool {
         let mut has_smaller = false;

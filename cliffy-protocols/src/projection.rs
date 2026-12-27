@@ -111,7 +111,7 @@ pub fn vector_mean(set: &ObservationSet) -> Option<VectorObservation> {
 ///
 /// `None` when the set holds no usable rotor observations: none present,
 /// or all degenerate ([`RotorObservation::is_degenerate`]: zero,
-/// non-finite, or a true norm below the `1e-12` floor). Skipped, never
+/// non-finite, or a computed norm below the `1e-12` floor). Skipped, never
 /// fabricated. Observations are quaternions up to scale and are normalized
 /// robustly — `(0, MAX, MAX, 0)` is a 180° turn, where the naive norm
 /// overflows and used to turn it into the identity rotor.

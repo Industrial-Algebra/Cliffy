@@ -76,13 +76,15 @@ export function rotorNorm(q: RotorObservation): number {
   return Math.sqrt(q.w * q.w + q.x * q.x + q.y * q.y + q.z * q.z);
 }
 
-/** An observation whose true norm is below this carries no rotation a consumer should use. */
+/** An observation whose computed norm is below this carries no rotation a consumer should use. */
 export const ROTOR_NORMALIZATION_FLOOR = 1e-12;
 
 /**
  * The unit quaternion, or null when the observation carries no rotation:
- * the zero element, any non-finite component, or a true norm below
- * ROTOR_NORMALIZATION_FLOOR. A faithful port of `RotorObservation::as_unit`.
+ * the zero element, any non-finite component, or a computed norm below
+ * ROTOR_NORMALIZATION_FLOOR — the norm as binary64 computes it, so an
+ * observation whose true norm is just under the floor is accepted when the
+ * rounded norm is not. A faithful port of `RotorObservation::as_unit`.
  *
  * A rotor observation is a quaternion *up to scale* — that is the
  * consensus's contract, and it normalizes — so a finite, nonzero

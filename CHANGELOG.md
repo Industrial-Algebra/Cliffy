@@ -19,22 +19,28 @@ All notable changes to Cliffy are documented here. Format follows
     value:** 0.24.1's `magnitude` computed `sqrt(|⟨A rev(A)⟩₀|)` over a
     geometric product that skipped every coefficient below `1e-14`;
     0.25.0's `coefficient_norm` is a scaled coefficient L2. Measured with
-    the round-2 review's differential harness, `develop` (`9cc98eb`)
-    against #366 at `1324890` (library code identical at the final code
-    HEAD, `35554a6`):
+    the reviews' differential harness — the round-3 one, which parses
+    binary64 exactly — `develop` (`9cc98eb`) against #366 at the round-3
+    code HEAD `088e939` (the round-2 figures were taken at `1324890`):
     - `Rotor::from_axis_angle`: 0/36 probe rotors changed.
     - `Rotor::to_amari_rotor`: 7/36 rotors (18 coefficients) differ from
       `develop`, all within 15 ulp. Against the exact conversion of the
-      same quaternion (80-digit oracle): 14 coefficients more accurate,
-      4 less (worst 1.9e-15 relative), 126 equal.
-    - `RotorObservation::to_amari_rotor`: 28/36 rotors (69 coefficients)
-      differ. 38 within 16 ulp; 10 where `develop` printed `0.0` — the
-      prune — for a coefficient of about `1e-9`; 20 at angles 0.1 and
-      `1e-6`, where `develop`'s `acos(w)` lost digits near `w = 1`
-      (4.4e-5 relative at `1e-6`), recovered here by `atan2(‖axis‖, w)`;
-      1 at angle π (scalar `-3.83e-16` → `6.12e-17`, the correctly
-      rounded `cos(π/2)`). Oracle: 58 more accurate, 75 equal, 11 less —
-      those 11 within 4.8e-16 relative.
+      same quaternion: 12 coefficients more accurate, 6 less (worst
+      1.7e-15 relative), 126 equal. (The round-2 entry said 14 and 4: the
+      author's oracle parsed each number's shortest decimal text, not its
+      binary value — review round 3, R3.8.)
+    - `RotorObservation::to_amari_rotor`: 29/36 rotors (74 coefficients)
+      differ. 10 where `develop` printed `0.0` — the prune — for a
+      coefficient of about `1e-9`; 20 at angles 0.1 and `1e-6`, where
+      `develop`'s `acos(w)` lost digits near `w = 1` (4.4e-5 relative at
+      `1e-6`), recovered by `atan2(‖axis‖, w)`; 1 at angle π (scalar
+      `-3.83e-16` → `6.12e-17`, the correctly rounded `cos(π/2)`); 29
+      within 16 ulp; and 14 at angle 5.7 that are the other hemisphere —
+      every sign flipped, the magnitudes bit-identical: the same rotation
+      in the consensus's canonical form (round 3, R3.6 and R3.7). Against
+      the exact conversion of each probe quaternion, coefficient for
+      coefficient: 50 closer, 70 equal, 24 farther — the 14 flipped among
+      the farther, and the other 10 within 2.7e-16 relative.
     - `GeometricState::magnitude` → `coefficient_norm`: 13/22 probe inputs
       differ; with both results finite, 11/19 — one by rounding
       (‖(1,2,3)‖ `3.7416573867739413` → `3.741657386773941`), one by
@@ -43,13 +49,16 @@ All notable changes to Cliffy are documented here. Format follows
       a norm it pruned entirely (`5e-324` … `1e-15`) and the true norm is
       printed now. The other two are overflow recoveries, `1e200` and
       `1e300` (`inf` → finite). Over the 91,125 integer triples in
-      `0..=44`: 29,175 differ — 29,053 by one ulp, 122 by two, none more.
+      `1..=45`: 29,175 differ — 29,053 by one ulp, 122 by two, none more
+      (`0..=44`: 28,812 — 28,680 and 132; the round-2 entry named the
+      wrong domain — review round 3, R3.9).
     - The parity *fixture*'s 11 existing cases are byte-stable (their
       inputs lie where both agree); one case was added (below).
     `GeometricState::magnitude()` stays as a real `#[deprecated]` alias —
-    **Rust only**, with no `since` (the next release number is not
-    decided); the wasm export keeps the JS name `magnitude()` and
-    delegates to `coefficient_norm()`.
+    **Rust only**, with `since = "TBD"` (the next release number is not
+    decided, and `TBD` passes both clippy lanes — review round 3, R3.17);
+    the wasm export keeps the JS name `magnitude()` and delegates to
+    `coefficient_norm()`.
   - `Multivector::normalize()` removed upstream (CORE-07: it divided by the
     indefinite metric norm and pruned at 1e-14, scale-dependently). Each
     Cliffy site normalizes explicitly by coefficient norm, its policy
@@ -79,8 +88,11 @@ All notable changes to Cliffy are documented here. Format follows
     gone those gates passed, and cells `1e-15` apart gained a full-strength
     spring and local forces. Paired against `develop`: the spring is
     bit-identical at all 13 probe separations (the eleven of round 1,
-    `0` … `1`, plus `next_up(1e-14)` and `2`), and collisions agree at
-    every axis-aligned separation. Local forces differ at exactly
+    `0` … `1`, plus `next_up(1e-14)` and `2`), and collisions agree —
+    resolving or not — at every sampled axis-aligned separation (54 of 500
+    final positions differ in the last bit of the gap,
+    `0.9999999999999999` against `1.0`; review round 3, R3.18). Local
+    forces differ at exactly
     `1e-14` only, where the component-wise prune did not apply and this
     distance-based zone does. Both differ for diagonal displacements with
     distance in `(1e-14, √2·1e-14]` whose components are all below
@@ -99,7 +111,10 @@ All notable changes to Cliffy are documented here. Format follows
     `RotorObservation::as_unit` is the one normalization — the ordinary
     path bit for bit, over- and underflow settled by the largest
     component — and `is_degenerate` is its complement: the zero element,
-    a non-finite component, or a true norm below `1e-12`. So
+    a non-finite component, or a computed norm below `1e-12` — the floor
+    is on the norm as binary64 computes it, so an observation whose true
+    norm is just under it is accepted when the rounded norm is not
+    (`(9.999999999999998e-13, 1.66e-20, 0, 0)`; review round 3, R3.19). So
     `(0, MAX, MAX, 0)` is a 180° turn about `(1, 1, 0)`. On `develop` both
     runtimes divided by its `inf` norm and returned the **identity rotor**
     for an observation carrying that turn; round 1 of this PR refused it
@@ -109,10 +124,14 @@ All notable changes to Cliffy are documented here. Format follows
     conversion and the wasm ingress all use `as_unit`, and
     `cliffy-tsukoshi` ports it (`rotorAsUnit`, `isDegenerateRotor`); a
     shared parity vector pins both runtimes bit for bit. The typed rotor
-    reproduces the consensus to rounding and no better (amari 0.25 has no
-    component-wise rotor constructor): one ulp in a component, a
-    `6.1e-17` scalar for an exact half-turn, `±0.0` signs — stated and
-    tested, not hidden.
+    reproduces the consensus to within `TYPED_ROTOR_TOLERANCE` (16 ε) and
+    no better (amari 0.25 has no component-wise rotor constructor): five
+    ulps for `(1, 2, 3, 1)`, a `6.1e-17` scalar for an exact half-turn,
+    `±0.0` signs — measured (worst 2.4 ε over 68,091 observations), stated
+    and tested, not hidden. It returns the consensus's canonical
+    hemisphere, and a present axis is a rotation at any size: `(1, 5e-13,
+    0, 0)` is `1e-12` radians about `e1`, down to the smallest subnormal —
+    it used to come back the identity (review round 3, R3.6 and R3.7).
   - Fallible rotor API: `Rotor::{from_bivector, from_axis_angle,
     to_rotation_matrix, apply_to_vector}` and `Multivector::exp()` return
     `Result`; test fixtures `.expect()`.
@@ -127,10 +146,13 @@ All notable changes to Cliffy are documented here. Format follows
     without validating rotor structure, so that fallback is a sanitize,
     not an excluded case.
   - **`delta.rs` repaired** (review rounds 1 and 2). `StateDelta::between`
-    returns `Result`: it chooses the encoding that reconstructs the target
-    — every coefficient within `FIDELITY_TOLERANCE` (1e-10, relative to
-    the target's largest coefficient; additive wins ties; compressed only
-    where the difference cancels, as `1 → 1e-20`) — or refuses the pair
+    returns `Result`: of the encodings that reconstruct the target — every
+    coefficient within `FIDELITY_TOLERANCE` (1e-10, relative to the
+    target's largest coefficient, a test made exactly on the three
+    numbers, never on the rounded product) — it chooses the one that
+    lands closer, additive on a tie: `1 → 1e-6` takes the compressed form,
+    two ulps off, over an additive form 135,795 ulps off that is within
+    tolerance (review round 3, R3.5 and R3.10) — or refuses the pair
     (`DeltaApplyError::Unrepresentable`). Refused: a sign change the
     difference cannot carry (`1.1e308 → -8e307` reconstructed `+8e307`), a
     difference that overflows (`MAX → -MAX`, whose serialized `inf` did
@@ -142,10 +164,17 @@ All notable changes to Cliffy are documented here. Format follows
     `Result` and never mutate on failure: an additive sum that overflows,
     or a compressed factor that is not a normal `f64` — `exp(-750)` is
     `0.0` and silently rescaled `1e300` to `0.0`; `exp(710)` overflows.
-    `Compressed` has the **same serialized size** as `Additive`, and no
-    per-component, bit-exact, few-ulp or smaller-payload guarantee is
-    made for it; it is kept for parity with tsukoshi's `DeltaEncoding`,
-    and `Multiplicative` is never selected by `between`. The tsukoshi
+    Every encoding carries one GA3 and estimates the same size; the
+    serialized length depends on the codec — in JSON `Compressed` is two
+    bytes longer than `Additive` for the same transform, 216 against 214
+    (review round 3, R3.12). No per-component or bit-exact guarantee is
+    made for the compressed form, and none in ulps: the guarantee is the
+    relative test, and the measurements are four ulps at `1e-11 → 1e-20`,
+    two at `1 → 1e-6`, 107 at `1e300 → 1` (2.4e-14 relative; R3.13). A
+    compressed transform must be a scalar — `exp` of anything else
+    changes the state's grade, not its scale, and is refused (R3.11). It
+    is kept for parity with tsukoshi's `DeltaEncoding`, and
+    `Multiplicative` is never selected by `between`. The tsukoshi
     `applyDelta` is still infallible (BACKLOG).
   - **The store's log is its only source of truth** (review round 2).
     `MemoryStore` no longer caches a current state beside the log;
@@ -162,7 +191,27 @@ All notable changes to Cliffy are documented here. Format follows
     and `recover_state(store) -> Result<Option<RecoveryResult>, DeltaApplyError>`
     (were `Option<…>`). Implementors return the replay's verdict; callers
     handle `Err` — an unseeded store is seeded with `save_snapshot` first.
-    `MemoryStore` is the only in-workspace implementor.
+    `MemoryStore` is the only implementor of the Rust trait.
+    **Review round 3** (R3.3, R3.4, R3.21, and two siblings found by
+    probe): one rule decides replay — the clock of the state an operation
+    is applied to. An operation that clock covers is skipped; one whose
+    `from_clock` the clock does not reach is refused with the new
+    `DeltaApplyError::MissingPrerequisite` (at append: not recorded; at
+    replay: the log is not replayed — so a snapshot saved after an append
+    can no longer apply a pending operation to a base it was not computed
+    on); any other is applied. A concurrent operation is not covered — it
+    used to be dropped by the next compaction as "covered" (two `+1` from
+    one base, compaction at one operation: state `2` for a log that says
+    `3`) — nor is one without a clock (it used to be recorded and never
+    applied). An operation the clock already covers is refused at append
+    with the new `DeltaApplyError::DuplicateOperation` (it used to be
+    applied twice before a compaction and ignored after one).
+    `operations_since` returns what the given clock does not cover, so a
+    peer at `{a: 1}` now learns of a concurrent `{b: 1}`. `VectorClock`
+    gains `at_or_before` and `is_empty`. **tsukoshi's `MemoryStore` is a
+    separate implementation and shares none of this**: it still caches a
+    current state, replays only operations strictly after the snapshot's
+    clock, and its `appendOperation` returns `void` (BACKLOG).
   - `amari-flynn`: `verify_probability_bound` → `verify_violation_bound`.
     What is preserved is the **frame** — the predicate is true on failure,
     the comparison direction is the same. The estimator is not: 0.25
@@ -181,7 +230,12 @@ All notable changes to Cliffy are documented here. Format follows
     invariant's `verified` is the estimator's verdict and nothing else
     (round 2): the raw `failure_rate < bound` comparison used to be OR-ed
     in, by which one clean sample "verified" any bound — at confidence
-    `0.0`, beside an `Inconclusive` verdict.
+    `0.0`, beside an `Inconclusive` verdict. Review round 3 states which
+    interval decides — amari-flynn's Hoeffding one at a fixed 95%,
+    `p̂ + sqrt(ln(40)/(2n)) <= bound` — and labels the report's Wilson
+    interval and its gap-tail confidence as the separate diagnostics they
+    are (R3.16); a `Skipped` sample is a non-failure, the probability
+    unconditional over the attempts (R3.20).
   - **The wasm32 test lane runs** (review round 2). The integration target
     had 16 compile errors on `develop` (one more at this PR's first head)
     and registered zero tests; both browser steps in CI exited 1 behind a
@@ -192,6 +246,21 @@ All notable changes to Cliffy are documented here. Format follows
     `cliffy_test::unit_sphere().project` and `cliffy_wasm::unit_sphere()
     .project` returned the zero vector — and for a `1e-200` point, which
     came back unprojected.
+  - **Review round 3** (code HEAD `088e939`): twenty-one findings, each
+    replayed with the reviewer's harness before any fix. Six were P1: a
+    subnormal point projected to NaNs — the round-2 fallback multiplied
+    by `1/largest`, which is `inf` once `largest` is subnormal — and a
+    NaN point verified `Pass` — the distance reduction folded with
+    `f64::max` — on both public surfaces, with no manifold test in the
+    browser-run suite; compaction dropped an acknowledged concurrent
+    operation; `append_operation` accepted a delta whose causal
+    predecessor was absent; the fidelity tolerance, rounded, admitted a
+    relative error of `2e-10`; and a rotation below the axis cutoff was
+    replaced by the identity. The rest are recorded at their sites above.
+    Four of the author's own claims did not survive the round and are
+    corrected where they stood: the oracle's tally (R3.8), the
+    integer-grid domain (R3.9), `since = "TBD"` failing a lint it passes
+    (R3.17), and the typed rotor's "one ulp" (R3.7).
   - `Vector::mv` is private; test code uses `as_multivector()`.
 - Adoption evidence at code HEAD `35554a6`: **360 nextest + 32 doctests
   green on the pinned nightly AND stable (1.101.0)** (313 on `develop`),
@@ -210,6 +279,18 @@ All notable changes to Cliffy are documented here. Format follows
   loops iterate the grid directly (`needless_range_loop`), and the
   `propagation` bench moves its tick counter into the subscription
   (`redundant_clone`).
+
+### Removed (breaking — WS-A, Amari 0.25 adoption)
+
+- `cliffy_protocols::delta::compute_delta_compressed(&from, &to) -> GA3`
+  (public in 0.4.0; review round 3, R3.14). It returned the scalar
+  `ln(‖to‖ / ‖from‖)` unconditionally — `NaN`, `inf` and subnormal
+  factors included — and chose nothing. Replace with
+  `compressed_transform(&from, &to) -> Option<GA3>`, `None` when the
+  factor is not computable; to carry a transition, build the delta with
+  `StateDelta::between`, which chooses the encoding or refuses the pair.
+- `GeometricStore::append_operation` returns `Result` (see Changed);
+  `DeltaApplyError` gains `MissingPrerequisite` and `DuplicateOperation`.
 
 ### Removed (breaking — Phase 2 WS0, the salvage reaches tsukoshi)
 

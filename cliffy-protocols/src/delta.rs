@@ -288,8 +288,7 @@ impl StateDelta {
     /// Check if this delta is causally applicable to a state with the given clock.
     #[must_use]
     pub fn is_applicable_to(&self, state_clock: &VectorClock) -> bool {
-        // Delta is applicable if state_clock >= from_clock
-        self.from_clock.happens_before(state_clock) || self.from_clock == *state_clock
+        self.from_clock.at_or_before(state_clock)
     }
 }
 

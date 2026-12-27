@@ -20,6 +20,48 @@ use std::hash::{Hash, Hasher};
 /// `[1, e1, e2, e12, e3, e13, e23, e123]` — note e12 precedes e3.
 pub type GA3 = Multivector<3, 0, 0>;
 
+/// Number of coefficients in a GA3 multivector.
+const GA3_COEFFICIENTS: usize = 8;
+
+/// Scale a multivector to unit coefficient norm, without overflow or
+/// underflow, across the whole `f64` range.
+///
+/// Returns `None` for the exact zero element and for any element with a
+/// non-finite coefficient — neither has a unit scaling. Callers state
+/// their own policy for `None` (leave unchanged, identity, zero).
+///
+/// amari-core 0.25 removed `Multivector::normalize` (CORE-07: it divided
+/// by the indefinite metric norm and pruned at a scale-dependent `1e-14`).
+/// This replacement normalizes by the signature-independent coefficient
+/// norm in two steps: divide by the largest-magnitude coefficient — so the
+/// largest becomes exactly `±1` and nothing overflows or underflows — then
+/// divide by that bounded element's norm, which lies in `[1, 2√2]`.
+/// The one-step form `mv * (1.0 / mv.coefficient_norm())` is not safe: the
+/// reciprocal overflows for the smallest subnormals (`1.0 / 5e-324` is
+/// `inf`, so the result is NaN/inf) and the norm itself overflows for
+/// coefficients near `f64::MAX` (so the result is zero).
+#[must_use]
+pub fn unit_coefficient_norm(mv: &GA3) -> Option<GA3> {
+    let mut coefficients = Vec::with_capacity(GA3_COEFFICIENTS);
+    let mut largest = 0.0_f64;
+    for index in 0..GA3_COEFFICIENTS {
+        let value = mv.get(index);
+        if !value.is_finite() {
+            return None;
+        }
+        largest = largest.max(value.abs());
+        coefficients.push(value);
+    }
+    if largest == 0.0 {
+        return None;
+    }
+    let bounded = GA3::from_coefficients(coefficients.iter().map(|c| c / largest).collect());
+    let norm = bounded.coefficient_norm();
+    // Divide, never multiply by a reciprocal: `0.75 * (1 / 1.25)` rounds
+    // away from the exact `0.6` that `0.75 / 1.25` gives.
+    Some(&bounded / norm)
+}
+
 /// Convert a value into its geometric representation
 ///
 /// This trait is implemented for common types, allowing them to be
@@ -299,6 +341,70 @@ impl FromGeometric for GA3 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn unit(mv: &GA3) -> Option<Vec<f64>> {
+        unit_coefficient_norm(mv).map(|u| (0..8).map(|i| u.get(i)).collect())
+    }
+
+    fn all_bits(values: &[f64]) -> Vec<u64> {
+        values.iter().map(|v| v.to_bits()).collect()
+    }
+
+    #[test]
+    fn test_unit_coefficient_norm_extremes() {
+        let e2 = [0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        let tiniest = f64::from_bits(1);
+        // Smallest subnormal: exact e2, not NaN/inf.
+        let got = unit(&GA3::from_coefficients(vec![
+            0.0, 0.0, tiniest, 0.0, 0.0, 0.0, 0.0, 0.0,
+        ]))
+        .unwrap();
+        assert_eq!(all_bits(&got), all_bits(&e2));
+        // Largest finite: (1/sqrt2, 1/sqrt2, 0) across two grades, not zero.
+        let big = unit(&GA3::from_coefficients(vec![
+            0.0,
+            f64::MAX,
+            0.0,
+            f64::MAX,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+        ]))
+        .unwrap();
+        assert_eq!(big[1].to_bits(), big[3].to_bits());
+        assert!((big[1] - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-15);
+        assert!((big[1] * big[1] + big[3] * big[3] - 1.0).abs() < 1e-15);
+        // An ordinary vector: the correctly rounded unit vector.
+        let v = unit(&GA3::from_coefficients(vec![
+            0.0, 3.0, 4.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        ]))
+        .unwrap();
+        assert_eq!(
+            all_bits(&v),
+            all_bits(&[0.0, 0.6, 0.8, 0.0, 0.0, 0.0, 0.0, 0.0])
+        );
+    }
+
+    #[test]
+    fn test_unit_coefficient_norm_zero_and_non_finite_are_none() {
+        assert!(unit_coefficient_norm(&GA3::zero()).is_none());
+        assert!(unit_coefficient_norm(&GA3::from_coefficients(vec![-0.0; 8])).is_none());
+        assert!(unit_coefficient_norm(&GA3::scalar(f64::NAN)).is_none());
+        assert!(unit_coefficient_norm(&GA3::scalar(f64::INFINITY)).is_none());
+    }
+
+    #[test]
+    fn test_unit_coefficient_norm_is_unit_on_every_grade() {
+        // scalar + e12 + e123: all grades take part in the coefficient norm.
+        let mv = GA3::from_coefficients(vec![1.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 3.0]);
+        let u = unit_coefficient_norm(&mv).unwrap();
+        assert!((u.coefficient_norm() - 1.0).abs() < 1e-15);
+        let scale = 1.0 / 14.0_f64.sqrt();
+        for (i, expected) in [(0, 1.0), (3, 2.0), (7, 3.0)] {
+            assert!((u.get(i) - expected * scale).abs() < 1e-15, "slot {i}");
+        }
+    }
 
     #[test]
     fn test_i32_roundtrip() {

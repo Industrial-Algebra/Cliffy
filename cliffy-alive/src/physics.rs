@@ -3,27 +3,38 @@
 //! This module implements physical simulation using Amari's geometric algebra
 //! to create natural movement, forces, and interactions for living UI elements.
 
-use cliffy_core::{GeometricState, Multivector, GA3};
+use cliffy_core::{unit_coefficient_norm, GeometricState, Multivector, GA3};
 
-/// Scale to unit COEFFICIENT norm; the zero element for a zero input.
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use uuid::Uuid;
+
+/// Two cells closer than this are coincident: no direction is defined
+/// between them, so the connection spring exerts no force.
+///
+/// The physics layer owns this dead zone. Until amari-core 0.25 it was a
+/// side effect of the algebra backend's `1e-14` prune in `normalize` (a
+/// displacement below it normalized to zero, hence zero force). With the
+/// prune gone, the same separation would give a full-strength spring
+/// between cells at each other's position.
+pub const MIN_SEPARATION: f64 = 1e-14;
+
+/// Scale to unit COEFFICIENT norm; the zero element when there is no unit
+/// scaling (the exact zero element, or a non-finite coefficient).
 ///
 /// amari-core 0.25 removed the indefinite-metric `Multivector::normalize`
 /// (CORE-07). The physics here treats GA3 elements as Euclidean 3-vectors
 /// (positions, velocities, directions), where coefficient norm is the
-/// magnitude — so this explicit form is the faithful replacement, and it
-/// keeps the existing "zero stays zero" policy of every former
-/// `normalize().unwrap_or_else(Multivector::zero)` call.
+/// magnitude — so [`unit_coefficient_norm`] is the faithful replacement,
+/// and it is robust over the whole `f64` range: a direction carried by the
+/// smallest subnormal is a unit vector, not NaN/inf.
+///
+/// One consequence is deliberate: a collision between coincident cells now
+/// separates them along the unit direction of their displacement, where
+/// the pruned normal used to leave them stuck.
 pub(crate) fn unit_or_zero(mv: &GA3) -> GA3 {
-    let norm = mv.coefficient_norm();
-    if norm > 0.0 {
-        mv * (1.0 / norm)
-    } else {
-        Multivector::zero()
-    }
+    unit_coefficient_norm(mv).unwrap_or_else(Multivector::zero)
 }
-use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
-use uuid::Uuid;
 
 use crate::{
     ui_cell::{UICell, UICellType},
@@ -611,7 +622,7 @@ impl PhysicsEngine {
                         let distance_vector = neighbor_pos.clone() - position.clone();
                         let distance = distance_vector.coefficient_norm();
 
-                        if distance > 0.0 && distance < 3.0 {
+                        if distance > MIN_SEPARATION && distance < 3.0 {
                             let spring_constant =
                                 self.config.connection_spring_strength * (3.0 - distance) / 3.0;
                             let spring_force = unit_or_zero(&distance_vector) * spring_constant;
@@ -783,6 +794,113 @@ mod tests {
     use super::*;
     use crate::ui_cell::{UICell, UICellType};
     use amari_core::Vector;
+
+    // Two unit-mass, frictionless cells on the x-axis, collisions off.
+    fn two_cells(separation: f64) -> (PhysicsEngine, UICell) {
+        let a = UICell::new_at_position(UICellType::ButtonCore, GA3::zero());
+        let b = UICell::new_at_position(UICellType::ButtonCore, vector3(separation, 0.0, 0.0));
+        let mut engine = PhysicsEngine::new(PhysicsConfig {
+            enable_collisions: false,
+            ..PhysicsConfig::default()
+        });
+        engine.add_cell(&a);
+        engine.add_cell(&b);
+        for (cell, x) in [(&a, 0.0), (&b, separation)] {
+            let physics = engine.get_physics_mut(&cell.id()).unwrap();
+            physics.set_position(vector3(x, 0.0, 0.0));
+            physics.mass = 1.0;
+            physics.friction = 0.0;
+        }
+        (engine, a)
+    }
+
+    fn bits(mv: &GA3) -> Vec<u64> {
+        (0..8).map(|i| mv.get(i).to_bits()).collect()
+    }
+
+    // Cells closer than `MIN_SEPARATION` are coincident: there is no
+    // direction between them, so the connection spring exerts no force.
+    // (This dead zone used to be a side effect of the algebra backend's
+    // 1e-14 prune; at 5e-324 the unpruned direction was NaN/inf.)
+    #[test]
+    fn coincident_cells_exert_no_spring_force() {
+        for separation in [5e-324, 1e-300, 1e-200, 1e-160, 1e-15, MIN_SEPARATION] {
+            let (mut engine, a) = two_cells(separation);
+            engine.step(1.0);
+            let velocity = &engine.get_physics(&a.id()).unwrap().velocity;
+            assert_eq!(
+                bits(velocity),
+                vec![0.0f64.to_bits(); 8],
+                "separation {separation:e}"
+            );
+        }
+    }
+
+    // Just outside the dead zone the spring acts with its stated magnitude,
+    // `connection_spring_strength * (3 - distance) / 3`.
+    #[test]
+    fn spring_acts_just_outside_the_dead_zone() {
+        let separation = 1e-6;
+        let (mut engine, a) = two_cells(separation);
+        engine.step(1.0);
+        let velocity = engine.get_physics(&a.id()).unwrap().velocity.clone();
+        let strength = PhysicsConfig::default().connection_spring_strength;
+        let expected = strength * (3.0 - separation) / 3.0;
+        assert!(
+            (velocity.get(1) - expected).abs() < 1e-9,
+            "v = {}",
+            velocity.get(1)
+        );
+        assert_eq!(velocity.get(2).to_bits(), 0.0f64.to_bits());
+        assert_eq!(velocity.get(4).to_bits(), 0.0f64.to_bits());
+    }
+
+    // The velocity limit is enforced for tiny velocities too (base zeroed
+    // or skipped them through the same prune).
+    #[test]
+    fn velocity_limit_is_enforced_for_tiny_velocities() {
+        let a = UICell::new_at_position(UICellType::ButtonCore, GA3::zero());
+        let mut engine = PhysicsEngine::new(PhysicsConfig {
+            max_velocity: 5e-16,
+            enable_collisions: false,
+            ..PhysicsConfig::default()
+        });
+        engine.add_cell(&a);
+        engine
+            .get_physics_mut(&a.id())
+            .unwrap()
+            .set_velocity(vector3(1e-15, 0.0, 0.0));
+        engine.step(0.0);
+        let velocity = engine.get_physics(&a.id()).unwrap().velocity.clone();
+        assert_eq!(velocity.get(1).to_bits(), 5e-16_f64.to_bits());
+    }
+
+    // Coincident cells that collide separate along the unit direction of
+    // their displacement (the pruned normal used to leave them stuck).
+    #[test]
+    fn coincident_cells_that_collide_separate() {
+        let a = UICell::new_at_position(UICellType::ButtonCore, GA3::zero());
+        let b = UICell::new_at_position(UICellType::ButtonCore, vector3(1e-300, 0.0, 0.0));
+        let mut engine = PhysicsEngine::new(PhysicsConfig::default());
+        engine.add_cell(&a);
+        engine.add_cell(&b);
+        engine.step(0.0);
+        let pa = engine.get_physics(&a.id()).unwrap().position_vector();
+        let pb = engine.get_physics(&b.id()).unwrap().position_vector();
+        let gap = (pb - pa).coefficient_norm();
+        assert!((gap - 1.0).abs() < 1e-9, "gap after collision = {gap}");
+    }
+    // A force pointed along the smallest subnormal has a finite unit
+    // direction, not NaN/inf.
+    #[test]
+    fn force_direction_along_a_subnormal_is_a_unit_vector() {
+        let force = Force::new(
+            ForceType::Gravity,
+            1.0,
+            vector3(f64::from_bits(1), 0.0, 0.0),
+        );
+        assert_eq!(force.direction.get(1).to_bits(), 1.0f64.to_bits());
+    }
 
     /// Helper function to create a 3D vector as a GA3 multivector
     fn vector3(x: f64, y: f64, z: f64) -> GA3 {

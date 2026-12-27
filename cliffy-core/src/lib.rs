@@ -76,7 +76,7 @@ pub mod transforms;
 pub use behavior::{behavior, Behavior, Subscription};
 pub use combinators::{combine, when};
 pub use event::{event, Event};
-pub use geometric::{FromGeometric, IntoGeometric, GA3};
+pub use geometric::{unit_coefficient_norm, FromGeometric, IntoGeometric, GA3};
 
 // Re-export geometric state types
 pub use projection::{

@@ -24,7 +24,7 @@
 //! let (x, y, z) = translated.as_vector();
 //! ```
 
-use crate::geometric::GA3;
+use crate::geometric::{unit_coefficient_norm, GA3};
 use crate::projection::Projection;
 use crate::transforms::{Rotor, Transform, Translation, Versor};
 use amari_core::{Bivector, Vector};
@@ -156,7 +156,10 @@ impl GeometricState {
     }
 
     /// Alias for [`coefficient_norm`](Self::coefficient_norm).
-    #[deprecated = "the name implied a metric magnitude; use `coefficient_norm` — the audit (amari CORE-07) made the distinction load-bearing"]
+    #[deprecated(
+        since = "0.5.0",
+        note = "the name implied a metric magnitude; use `coefficient_norm` — the audit (amari CORE-07) made the distinction load-bearing"
+    )]
     #[must_use]
     pub fn magnitude(&self) -> f64 {
         self.coefficient_norm()
@@ -304,35 +307,39 @@ impl GeometricState {
         Self::new(a.geometric_product(&b))
     }
 
-    /// Scale to unit coefficient norm; `None` for the exact zero element.
+    /// Scale to unit coefficient norm; `None` when there is no unit scaling.
     ///
     /// Normalization is by the signature-independent coefficient norm,
     /// not the signed metric quadratic form — amari-core 0.25 removed the
     /// indefinite-norm `Multivector::normalize` (CORE-07: null ≈ zero) and
-    /// this is the explicit replacement. No tolerance: any non-zero state
-    /// normalizes; only exact zero returns `None`.
+    /// this is the explicit replacement, via
+    /// [`unit_coefficient_norm`]: robust over
+    /// the whole `f64` range (a state carried by the smallest subnormal
+    /// normalizes to a unit vector; one of `f64::MAX` coefficients does
+    /// not collapse to zero).
+    ///
+    /// No tolerance: any finite non-zero state normalizes. `None` for the
+    /// zero element and for a state with a non-finite coefficient.
     #[must_use]
     pub fn normalize(&self) -> Option<Self> {
         let mv = self.inner.lock();
-        let norm = mv.coefficient_norm();
-        (norm > 0.0).then(|| Self::new(&*mv * (1.0 / norm)))
+        unit_coefficient_norm(&mv).map(Self::new)
     }
 
-    /// Normalize in-place; returns whether the state was non-zero.
+    /// Normalize in-place; returns whether the state was normalized.
     ///
-    /// Returns `false` (and leaves the state unchanged) for exact zero.
+    /// Returns `false` (and leaves the state unchanged, notifying nobody)
+    /// for the zero element and for a non-finite coefficient.
     #[must_use]
     pub fn normalize_mut(&self) -> bool {
         let mut inner = self.inner.lock();
-        let norm = inner.coefficient_norm();
-        if norm > 0.0 {
-            *inner = &*inner * (1.0 / norm);
-            drop(inner);
-            self.notify_subscribers();
-            true
-        } else {
-            false
-        }
+        let Some(normalized) = unit_coefficient_norm(&inner) else {
+            return false;
+        };
+        *inner = normalized;
+        drop(inner);
+        self.notify_subscribers();
+        true
     }
 
     /// Get the reverse (reversion) of this state
@@ -428,6 +435,64 @@ mod tests {
     use crate::projection::{IntProjection, ScalarProjection, VectorProjection};
     use std::f64::consts::PI;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn bits(mv: &GA3) -> Vec<u64> {
+        (0..8).map(|i| mv.get(i).to_bits()).collect()
+    }
+
+    fn vector_state(x: f64, y: f64, z: f64) -> GeometricState {
+        GeometricState::from_vector(x, y, z)
+    }
+
+    // The smallest subnormal must normalize to a unit vector, not to
+    // NaN/inf (a one-step `self * (1.0 / norm)` overflows there).
+    #[test]
+    fn normalize_smallest_subnormal_is_a_unit_vector() {
+        let unit = vector_state(0.0, f64::from_bits(1), 0.0)
+            .normalize()
+            .expect("non-zero state normalizes");
+        assert_eq!(
+            bits(&unit.multivector()),
+            bits(&GA3::from_vector(&Vector::<3, 0, 0>::from_components(
+                0.0, 1.0, 0.0
+            )))
+        );
+    }
+
+    // A vector of two `f64::MAX` coefficients normalizes to
+    // (1/√2, 1/√2, 0), not to zero (the norm itself overflows there).
+    #[test]
+    fn normalize_largest_finite_vector_is_a_unit_vector() {
+        let unit = vector_state(f64::MAX, f64::MAX, 0.0)
+            .normalize()
+            .expect("non-zero state normalizes");
+        let (x, y, z) = unit.as_vector();
+        assert_eq!(x.to_bits(), y.to_bits(), "symmetric input");
+        assert_eq!(z.to_bits(), 0.0f64.to_bits());
+        assert!(
+            (x - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-15,
+            "x = {x}"
+        );
+        assert!((unit.coefficient_norm() - 1.0).abs() < 1e-15);
+    }
+
+    // A non-finite state has no unit scaling: `None`, never a
+    // NaN-carrying state; `normalize_mut` reports `false` and notifies
+    // nobody.
+    #[test]
+    fn normalize_non_finite_is_none_and_mut_does_not_notify() {
+        assert!(vector_state(f64::NAN, 1.0, 0.0).normalize().is_none());
+        assert!(vector_state(f64::INFINITY, 1.0, 0.0).normalize().is_none());
+
+        let state = vector_state(f64::NAN, 1.0, 0.0);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&calls);
+        let _subscription = state.subscribe(move |_| {
+            counter.fetch_add(1, Ordering::Relaxed);
+        });
+        assert!(!state.normalize_mut());
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+    }
 
     #[test]
     fn test_from_scalar() {

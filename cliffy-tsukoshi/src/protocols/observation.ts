@@ -65,6 +65,55 @@ export interface RotorObservation {
   z: number;
 }
 
+/**
+ * Euclidean norm, as `Math.sqrt(⟨q, q⟩)` — a faithful port of
+ * `RotorObservation::norm`. It overflows for components above ~1e154 and
+ * underflows to 0 below ~1e-162; the parity vectors pin this formula on
+ * ordinary inputs. What consumers normalize by is `rotorAsUnit`, which does
+ * not share those limits.
+ */
+export function rotorNorm(q: RotorObservation): number {
+  return Math.sqrt(q.w * q.w + q.x * q.x + q.y * q.y + q.z * q.z);
+}
+
+/** An observation whose true norm is below this carries no rotation a consumer should use. */
+export const ROTOR_NORMALIZATION_FLOOR = 1e-12;
+
+/**
+ * The unit quaternion, or null when the observation carries no rotation:
+ * the zero element, any non-finite component, or a true norm below
+ * ROTOR_NORMALIZATION_FLOOR. A faithful port of `RotorObservation::as_unit`.
+ *
+ * A rotor observation is a quaternion *up to scale* — that is the
+ * consensus's contract, and it normalizes — so a finite, nonzero
+ * observation is a rotation whatever its magnitude. `(0, MAX, MAX, 0)` is a
+ * 180° turn about (1, 1, 0); the naive norm overflows to Infinity for it,
+ * and dividing by that produced four zeros, and then the identity rotor.
+ * The ordinary path is kept bit for bit; a norm that over- or underflows is
+ * settled by the largest component instead.
+ */
+export function rotorAsUnit(q: RotorObservation): RotorObservation | null {
+  if (!Number.isFinite(q.w) || !Number.isFinite(q.x) || !Number.isFinite(q.y) || !Number.isFinite(q.z)) {
+    return null;
+  }
+  const norm = rotorNorm(q);
+  if (Number.isFinite(norm) && norm >= ROTOR_NORMALIZATION_FLOOR) {
+    return { w: q.w / norm, x: q.x / norm, y: q.y / norm, z: q.z / norm };
+  }
+  // The naive norm is 0 (underflow) or Infinity (overflow). The largest
+  // component is a lower bound on the true norm.
+  const largest = Math.max(Math.abs(q.w), Math.abs(q.x), Math.abs(q.y), Math.abs(q.z));
+  if (largest < ROTOR_NORMALIZATION_FLOOR) return null;
+  const scaled = { w: q.w / largest, x: q.x / largest, y: q.y / largest, z: q.z / largest };
+  const scaledNorm = rotorNorm(scaled);
+  return { w: scaled.w / scaledNorm, x: scaled.x / scaledNorm, y: scaled.y / scaledNorm, z: scaled.z / scaledNorm };
+}
+
+/** Whether the observation carries no rotation — the complement of `rotorAsUnit`. */
+export function isDegenerateRotor(q: RotorObservation): boolean {
+  return rotorAsUnit(q) === null;
+}
+
 export interface VectorObservation {
   x: number;
   y: number;

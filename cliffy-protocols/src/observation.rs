@@ -104,29 +104,40 @@ impl RotorObservation {
     /// Goes through axis–angle and amari's own `from_axis_angle`, so the
     /// result may differ from the exact coefficients by a few ulps — a
     /// deterministic function of the input, which is all the projection
-    /// contract requires. Near-identity observations (|sin(θ/2)| below
-    /// 1e-12) map to the identity rotor.
+    /// contract requires. Near-identity observations (`|sin(θ/2)|` below
+    /// `1e-12`) map to the identity rotor.
+    ///
+    /// `None` for an observation that is not a convertible rotor: a
+    /// non-finite component, or an axis that is not normalizable (its
+    /// length `inf`, or below `1e-12` while `|sin(θ/2)|` is not). The
+    /// conversion never fabricates a rotor — a caller that wants the former
+    /// identity fallback writes `.unwrap_or_else(Rotor::identity)`.
     #[must_use]
-    pub fn to_amari_rotor(&self) -> Rotor<3, 0, 0> {
+    pub fn to_amari_rotor(&self) -> Option<Rotor<3, 0, 0>> {
+        if ![self.w, self.x, self.y, self.z]
+            .iter()
+            .all(|c| c.is_finite())
+        {
+            return None;
+        }
         let w = self.w.clamp(-1.0, 1.0);
         let half_angle = w.acos();
         let sin_half = half_angle.sin();
         if sin_half < 1e-12 {
-            return Rotor::identity();
+            return Some(Rotor::identity());
         }
         let s = self.x.hypot(self.y).hypot(self.z);
-        if s < 1e-12 {
-            return Rotor::identity();
+        if !s.is_finite() || s < 1e-12 {
+            return None;
         }
+        // `scale = sin_half / s` is at most `1e12`, and `|x| <= s`, so the
+        // scaled axis is finite with magnitude `sin_half <= 1`.
         let scale = sin_half / s;
-        // Fallible in amari-core 0.25 (NullVector / NotNormalizable). The
-        // guards above exclude both (|axis| = sin_half >= 1e-12, finite
-        // inputs enforced at the wire); identity is the degenerate rotor.
         Rotor::from_axis_angle(
             &amari_core::Vector::from_components(self.x * scale, self.y * scale, self.z * scale),
             2.0 * half_angle,
         )
-        .unwrap_or_else(|_| Rotor::identity())
+        .ok()
     }
 }
 
@@ -558,9 +569,47 @@ mod tests {
         assert_eq!(keys, vec![(first, 0), (first, 9), (second, 1)]);
     }
 
+    // A malformed observation — a non-finite component, or an axis whose
+    // length overflows — has no rotor. The conversion says so (`None`)
+    // instead of fabricating the identity.
+    #[test]
+    fn non_finite_rotor_observation_has_no_rotor() {
+        let overflowing_axis = RotorObservation {
+            w: 0.0,
+            x: f64::MAX,
+            y: f64::MAX,
+            z: 0.0,
+        };
+        assert!(overflowing_axis.to_amari_rotor().is_none());
+        let nan = RotorObservation {
+            w: f64::NAN,
+            x: 0.0,
+            y: 0.0,
+            z: 1.0,
+        };
+        assert!(nan.to_amari_rotor().is_none());
+        let zero_axis = RotorObservation {
+            w: 0.0,
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+        };
+        assert!(zero_axis.to_amari_rotor().is_none());
+        assert!(RotorObservation::identity().to_amari_rotor().is_some());
+        let quarter_turn_x = RotorObservation {
+            w: std::f64::consts::FRAC_1_SQRT_2,
+            x: std::f64::consts::FRAC_1_SQRT_2,
+            y: 0.0,
+            z: 0.0,
+        };
+        assert!(quarter_turn_x.to_amari_rotor().is_some());
+    }
+
     #[test]
     fn identity_rotor_observation_converts_to_identity_rotor() {
-        let rotor = RotorObservation::identity().to_amari_rotor();
+        let rotor = RotorObservation::identity()
+            .to_amari_rotor()
+            .expect("the identity observation converts");
         let m = rotor
             .to_rotation_matrix()
             .expect("identity rotor has a rotation matrix");

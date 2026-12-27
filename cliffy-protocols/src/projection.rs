@@ -288,7 +288,9 @@ mod tests {
         for angle_deg in [0.0f64, 17.0, 45.0, 90.0, 179.0, 244.0, 359.0] {
             let angle = angle_deg.to_radians();
             let original = Rotor::from_axis_angle(&axis, angle).expect("axis is normalizable");
-            let roundtripped = from_amari_rotor(&original).to_amari_rotor();
+            let roundtripped = from_amari_rotor(&original)
+                .to_amari_rotor()
+                .expect("a unit rotor observation converts");
 
             let v = Vector::<3, 0, 0>::from_components(0.3, -1.2, 2.0);
             let (a, b) = (

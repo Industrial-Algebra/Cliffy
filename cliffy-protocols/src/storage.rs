@@ -35,7 +35,7 @@
 //! assert!(snapshot.is_some());
 //! ```
 
-use crate::delta::StateDelta;
+use crate::delta::{DeltaApplyError, StateDelta};
 use crate::serde_ga3;
 use crate::VectorClock;
 use cliffy_core::GA3;
@@ -84,7 +84,15 @@ pub trait GeometricStore {
     fn load_snapshot(&self, id: u64) -> Option<Snapshot>;
 
     /// Append an operation to the log.
-    fn append_operation(&mut self, delta: StateDelta);
+    ///
+    /// Refuses a delta that cannot be applied ([`DeltaApplyError`]) and
+    /// leaves the store exactly as it was — an inapplicable delta is never
+    /// recorded.
+    ///
+    /// # Errors
+    /// The [`DeltaApplyError`] that applying `delta` to the current state
+    /// raises.
+    fn append_operation(&mut self, delta: StateDelta) -> Result<(), DeltaApplyError>;
 
     /// Get all operations since a given clock.
     fn operations_since(&self, clock: &VectorClock) -> Vec<StoredOperation>;
@@ -172,16 +180,23 @@ impl MemoryStore {
     }
 
     /// Get the current state by replaying from snapshot.
-    #[must_use]
-    pub fn get_current_state(&self) -> Option<GA3> {
-        let snapshot = self.load_latest_snapshot()?;
+    ///
+    /// `Err` if a recorded delta fails to apply — which `append_operation`
+    /// prevents, so it would mean a corrupted log — rather than a silently
+    /// wrong state.
+    ///
+    /// # Errors
+    /// The [`DeltaApplyError`] raised by the first recorded delta that
+    /// fails to apply.
+    pub fn get_current_state(&self) -> Result<Option<GA3>, DeltaApplyError> {
+        let Some(snapshot) = self.load_latest_snapshot() else {
+            return Ok(None);
+        };
         let mut state = snapshot.state;
-
         for op in self.operations_since(&snapshot.clock) {
-            crate::delta::apply_delta(&mut state, &op.delta);
+            crate::delta::apply_delta(&mut state, &op.delta)?;
         }
-
-        Some(state)
+        Ok(Some(state))
     }
 
     /// Prune old snapshots beyond `max_snapshots`.
@@ -221,11 +236,21 @@ impl GeometricStore for MemoryStore {
         self.snapshots.iter().find(|s| s.id == id).cloned()
     }
 
-    fn append_operation(&mut self, delta: StateDelta) {
-        // Update current state
-        if let Some(ref mut state) = self.current_state {
-            crate::delta::apply_delta(state, &delta);
-        }
+    fn append_operation(&mut self, delta: StateDelta) -> Result<(), DeltaApplyError> {
+        // Validate before recording anything, so an inapplicable delta
+        // leaves the store exactly as it was.
+        let next_state = if let Some(ref state) = self.current_state {
+            let mut next = state.clone();
+            crate::delta::apply_delta(&mut next, &delta)?;
+            Some(next)
+        } else {
+            // No state to apply against yet: the state-independent check
+            // still holds (a compressed transform must have a finite
+            // exponential).
+            delta.check_transform()?;
+            None
+        };
+        self.current_state = next_state;
         self.current_clock.update(&delta.to_clock);
 
         let op = StoredOperation {
@@ -240,6 +265,7 @@ impl GeometricStore for MemoryStore {
         if self.should_compact() {
             self.compact();
         }
+        Ok(())
     }
 
     fn operations_since(&self, clock: &VectorClock) -> Vec<StoredOperation> {
@@ -325,8 +351,19 @@ pub struct RecoveryResult {
 /// Recover state from a store.
 ///
 /// Loads the latest snapshot and replays any subsequent operations.
-pub fn recover_state(store: &impl GeometricStore) -> Option<RecoveryResult> {
-    let snapshot = store.load_latest_snapshot()?;
+/// `Ok(None)` when there is no snapshot; `Err` when a recorded operation
+/// fails to apply (a corrupted log), never a silently wrong state.
+///
+/// # Errors
+///
+/// The [`DeltaApplyError`] raised by the first recorded operation that
+/// fails to apply.
+pub fn recover_state(
+    store: &impl GeometricStore,
+) -> Result<Option<RecoveryResult>, DeltaApplyError> {
+    let Some(snapshot) = store.load_latest_snapshot() else {
+        return Ok(None);
+    };
     let mut state = snapshot.state.clone();
     let mut clock = snapshot.clock.clone();
 
@@ -334,16 +371,16 @@ pub fn recover_state(store: &impl GeometricStore) -> Option<RecoveryResult> {
     let ops_count = ops.len();
 
     for op in ops {
-        crate::delta::apply_delta(&mut state, &op.delta);
+        crate::delta::apply_delta(&mut state, &op.delta)?;
         clock.update(&op.delta.to_clock);
     }
 
-    Some(RecoveryResult {
+    Ok(Some(RecoveryResult {
         state,
         clock,
         operations_replayed: ops_count,
         base_snapshot_id: Some(snapshot.id),
-    })
+    }))
 }
 
 #[cfg(test)]
@@ -378,7 +415,9 @@ mod tests {
         clock.tick(node_id);
         let delta =
             StateDelta::additive(GA3::scalar(5.0), VectorClock::new(), clock.clone(), node_id);
-        store.append_operation(delta);
+        store
+            .append_operation(delta)
+            .expect("additive deltas are applicable");
 
         // Check operations
         let ops = store.operations_since(&VectorClock::new());
@@ -397,23 +436,29 @@ mod tests {
 
         // Append some operations
         clock.tick(node_id);
-        store.append_operation(StateDelta::additive(
-            GA3::scalar(5.0),
-            VectorClock::new(),
-            clock.clone(),
-            node_id,
-        ));
+        store
+            .append_operation(StateDelta::additive(
+                GA3::scalar(5.0),
+                VectorClock::new(),
+                clock.clone(),
+                node_id,
+            ))
+            .expect("additive deltas are applicable");
 
         clock.tick(node_id);
-        store.append_operation(StateDelta::additive(
-            GA3::scalar(3.0),
-            VectorClock::new(),
-            clock.clone(),
-            node_id,
-        ));
+        store
+            .append_operation(StateDelta::additive(
+                GA3::scalar(3.0),
+                VectorClock::new(),
+                clock.clone(),
+                node_id,
+            ))
+            .expect("additive deltas are applicable");
 
         // Recover
-        let result = recover_state(&store).unwrap();
+        let result = recover_state(&store)
+            .expect("the recorded log replays")
+            .unwrap();
 
         // Should be 10 + 5 + 3 = 18
         assert!((result.state.scalar_part() - 18.0).abs() < 1e-10);
@@ -438,12 +483,14 @@ mod tests {
         // Add operations until auto-compact triggers
         for i in 1..=5 {
             clock.tick(node_id);
-            store.append_operation(StateDelta::additive(
-                GA3::scalar(f64::from(i)),
-                VectorClock::new(),
-                clock.clone(),
-                node_id,
-            ));
+            store
+                .append_operation(StateDelta::additive(
+                    GA3::scalar(f64::from(i)),
+                    VectorClock::new(),
+                    clock.clone(),
+                    node_id,
+                ))
+                .expect("additive deltas are applicable");
         }
 
         // After auto-compact, operations should be cleared
@@ -462,12 +509,14 @@ mod tests {
         store.save_snapshot(&state, &clock);
 
         clock.tick(node_id);
-        store.append_operation(StateDelta::additive(
-            GA3::scalar(1.0),
-            VectorClock::new(),
-            clock.clone(),
-            node_id,
-        ));
+        store
+            .append_operation(StateDelta::additive(
+                GA3::scalar(1.0),
+                VectorClock::new(),
+                clock.clone(),
+                node_id,
+            ))
+            .expect("additive deltas are applicable");
 
         let stats = store.stats();
         assert_eq!(stats.snapshot_count, 1);
@@ -503,6 +552,50 @@ mod tests {
         assert_eq!(store.snapshots.len(), 3);
     }
 
+    // An inapplicable delta is refused before anything is recorded —
+    // state, log and clock are exactly as they were. (The 0.4.0 store
+    // applied any delta; the `exp` fallback then corrupted the state.)
+    #[test]
+    fn inapplicable_delta_is_refused_and_leaves_the_store_unchanged() {
+        let node = Uuid::new_v4();
+        let mut store = MemoryStore::new();
+        store.save_snapshot(&GA3::scalar(1.0), &VectorClock::new());
+        store
+            .append_operation(StateDelta::additive(
+                GA3::scalar(4.0),
+                VectorClock::new(),
+                VectorClock::new(),
+                node,
+            ))
+            .expect("additive deltas are applicable");
+        let state_before = store
+            .get_current_state()
+            .expect("the recorded log replays")
+            .unwrap();
+        let ops_before = store.operations_since_sequence(0).len();
+        let clock_before = store.current_clock.clone();
+
+        let mut to_clock = VectorClock::new();
+        to_clock.tick(node);
+        let refused =
+            StateDelta::compressed(GA3::scalar(710.0), VectorClock::new(), to_clock, node);
+        assert_eq!(
+            store.append_operation(refused),
+            Err(DeltaApplyError::CompressedExpFailed)
+        );
+
+        let state_after = store
+            .get_current_state()
+            .expect("the recorded log replays")
+            .unwrap();
+        assert_eq!(
+            state_after.scalar_part().to_bits(),
+            state_before.scalar_part().to_bits()
+        );
+        assert_eq!(store.operations_since_sequence(0).len(), ops_before);
+        assert_eq!(store.current_clock, clock_before);
+    }
+
     #[test]
     fn test_get_current_state() {
         let mut store = MemoryStore::new();
@@ -515,14 +608,19 @@ mod tests {
 
         // Add operation
         clock.tick(node_id);
-        store.append_operation(StateDelta::additive(
-            GA3::scalar(5.0),
-            VectorClock::new(),
-            clock.clone(),
-            node_id,
-        ));
+        store
+            .append_operation(StateDelta::additive(
+                GA3::scalar(5.0),
+                VectorClock::new(),
+                clock.clone(),
+                node_id,
+            ))
+            .expect("additive deltas are applicable");
 
-        let current = store.get_current_state().unwrap();
+        let current = store
+            .get_current_state()
+            .expect("the recorded log replays")
+            .unwrap();
         assert!((current.scalar_part() - 15.0).abs() < 1e-10);
     }
 
@@ -536,12 +634,14 @@ mod tests {
         let mut clock = VectorClock::new();
         for _ in 0..5 {
             clock.tick(node_id);
-            store.append_operation(StateDelta::additive(
-                GA3::scalar(1.0),
-                VectorClock::new(),
-                clock.clone(),
-                node_id,
-            ));
+            store
+                .append_operation(StateDelta::additive(
+                    GA3::scalar(1.0),
+                    VectorClock::new(),
+                    clock.clone(),
+                    node_id,
+                ))
+                .expect("additive deltas are applicable");
         }
 
         let ops = store.operations_since_sequence(3);

@@ -19,11 +19,16 @@ All notable changes to Cliffy are documented here. Format follows
     value:** 0.24.1's `magnitude` computed `sqrt(|⟨A rev(A)⟩₀|)` with
     operand pruning; 0.25.0's `coefficient_norm` is a scaled coefficient
     L2. On ordinary inputs they differ by up to one ulp in either direction
-    (‖(1,2,3)‖: `…3f49` → `…3f48`), and typed-rotor, observation→rotor and
-    delta applications shift bits accordingly (a differential harness
-    against `develop`: 7 of 36 rotor, 18 of 36 observation and 9 of 14
-    delta cases changed). The parity *fixtures* stayed byte-stable because
-    their inputs lie where both agree. `GeometricState::magnitude()` is a
+    (‖(1,2,3)‖: `3.7416573867739413` → `3.741657386773941`), and the rotor
+    conversions shift bits accordingly. Measured at `e51cb3e` against
+    `develop` with a differential harness: `Rotor::from_axis_angle` 0/36
+    changed; `Rotor::to_amari_rotor` 7/36 and
+    `RotorObservation::to_amari_rotor` 18/36 changed, every one by
+    rounding (≤ 16 ulp of a coefficient, or a ~1e-16 coefficient near
+    zero); `GeometricState::magnitude` 11/19 changed — 2 by rounding, 9
+    where `develop` printed `0.0` for norms below `1e-14` (the prune) and
+    the true norm is printed now. The parity *fixtures* stayed byte-stable
+    because their inputs lie where both agree. `GeometricState::magnitude()` is a
     real `#[deprecated]` alias for one release cycle — **Rust only**: the
     wasm export keeps the JS name `magnitude()` and delegates to
     `coefficient_norm()`.
@@ -48,8 +53,13 @@ All notable changes to Cliffy are documented here. Format follows
     algebra's prune; with the prune gone the same separation gave a
     full-strength spring between cells at each other's position. The
     velocity limit is now enforced for tiny velocities the prune used to
-    skip, and colliding coincident cells separate along the unit direction
-    of their displacement instead of staying stuck.
+    skip (with `max_velocity = 5e-16`: `1e-14` used to be clamped to
+    **zero** and `1e-15` left unclamped; both are `5e-16` now); a `Force`
+    whose direction vector is tiny is no longer annihilated (`develop`
+    gave a magnitude-1 force a zero direction); and colliding coincident
+    cells separate along the unit direction of their displacement instead
+    of staying stuck. The connection spring itself is bit-identical to
+    `develop` on all 11 probe separations (`5e-324` … `2`).
   - Fallible rotor API: `Rotor::{from_bivector, from_axis_angle,
     to_rotation_matrix, apply_to_vector}` and `Multivector::exp()` return
     `Result`; test fixtures `.expect()`.

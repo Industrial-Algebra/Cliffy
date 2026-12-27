@@ -59,6 +59,7 @@ Work items organized by target release. See [ROADMAP.md](./ROADMAP.md) for full 
 
 ## v0.5.0 — Production Polish
 
+- [ ] **Near-identity precision cliff in `cliffy_core::Rotor::to_amari_rotor`.** The conversion goes through `from_bivector`, which refuses for a bivector magnitude around `5e-9`, and the last-resort fallback returns the **identity**: a 1e-8-radian rotation round-trips as no rotation; at 1e-7 rad the recovered angle is `9.884e-8` (1.2 % off); at 1e-6 rad the transformed vector is off by 1.3e-10; at ≥ 0.1 rad the error is ≤ 4.3e-15. Identical on `develop` and at #366's HEAD (measured 2026-12-27, both sides), i.e. pre-existing and not a Thue effect. A direct cos/sin construction (`from_axis_angle`, as `RotorObservation::to_amari_rotor` does) likely removes the cliff; needs its own RED test and a differential run, since it moves bits for ordinary inputs.
 - [ ] **tsukoshi mirror of the rotor degeneracy guard.** `cliffy-tsukoshi/src/protocols/{projection,observation}.ts` still gate on `norm < 1e-12` only; a finite quaternion whose norm is `inf` (e.g. `(0, MAX, MAX, 0)`) divides to four zeros and the consensus fabricates the identity rotor, and a NaN component poisons it. Fixed in Rust in #366 (`RotorObservation::is_degenerate`, the wasm ingress `validate_rotor`); the TS mirror needs the same predicate and the same tests (`consensus_skips_observations_whose_norm_is_not_finite`).
 - [ ] Implement `initHtml()` integration / export `DOMProjection` from cliffy-wasm
 - [ ] Add TypeScript type definitions for `html.ts` (eliminate `any` casts)

@@ -85,13 +85,18 @@ pub trait GeometricStore {
 
     /// Append an operation to the log.
     ///
+    /// Append an operation, validated against the state the log will apply
+    /// it to.
+    ///
     /// Refuses a delta that cannot be applied ([`DeltaApplyError`]) and
     /// leaves the store exactly as it was — an inapplicable delta is never
     /// recorded.
     ///
     /// # Errors
-    /// The [`DeltaApplyError`] that applying `delta` to the current state
-    /// raises.
+    ///
+    /// [`DeltaApplyError::NoState`] when the store holds no snapshot to
+    /// apply against; otherwise the [`DeltaApplyError`] that applying
+    /// `delta` to the replayed state raises.
     fn append_operation(&mut self, delta: StateDelta) -> Result<(), DeltaApplyError>;
 
     /// Get all operations since a given clock.
@@ -102,7 +107,9 @@ pub trait GeometricStore {
 
     /// Compact the operation log by creating a new snapshot.
     ///
-    /// Operations before the snapshot can be discarded.
+    /// The snapshot is the replayed state — never a cached one — and its
+    /// clock covers every operation it subsumes. Operations are discarded
+    /// only once they are in that snapshot.
     fn compact(&mut self) -> Option<Snapshot>;
 
     /// Get storage statistics.
@@ -134,13 +141,14 @@ pub struct MemoryStore {
     operations: VecDeque<StoredOperation>,
     next_snapshot_id: u64,
     next_sequence: u64,
-    /// Current state (for compaction)
-    current_state: Option<GA3>,
-    /// Current clock
-    current_clock: VectorClock,
     /// Configuration
     config: MemoryStoreConfig,
 }
+
+// There is deliberately no cached "current state" here. The log — the
+// latest snapshot plus the operations causally after it — is the only
+// source of truth: a cache that `save_snapshot` reset, and unseeded appends
+// skipped, let compaction bake in a state the log did not support.
 
 /// Configuration for `MemoryStore`.
 #[derive(Debug, Clone)]
@@ -189,14 +197,33 @@ impl MemoryStore {
     /// The [`DeltaApplyError`] raised by the first recorded delta that
     /// fails to apply.
     pub fn get_current_state(&self) -> Result<Option<GA3>, DeltaApplyError> {
-        let Some(snapshot) = self.load_latest_snapshot() else {
+        self.replay(self.snapshots.last(), self.operations.iter())
+    }
+
+    /// Replay `ops` on top of `snapshot` — the state according to a log.
+    /// Every operation whose `to_clock` is causally after the snapshot's
+    /// clock is applied, in order; the others are recorded but not part of
+    /// the state. `None` without a snapshot.
+    fn replay<'a>(
+        &self,
+        snapshot: Option<&Snapshot>,
+        ops: impl Iterator<Item = &'a StoredOperation>,
+    ) -> Result<Option<GA3>, DeltaApplyError> {
+        let Some(snapshot) = snapshot else {
             return Ok(None);
         };
-        let mut state = snapshot.state;
-        for op in self.operations_since(&snapshot.clock) {
-            crate::delta::apply_delta(&mut state, &op.delta)?;
+        let mut state = snapshot.state.clone();
+        for op in ops {
+            if snapshot.clock.happens_before(&op.delta.to_clock) {
+                crate::delta::apply_delta(&mut state, &op.delta)?;
+            }
         }
         Ok(Some(state))
+    }
+
+    /// The state according to the whole log.
+    fn replayed_state(&self) -> Result<Option<GA3>, DeltaApplyError> {
+        self.replay(self.snapshots.last(), self.operations.iter())
     }
 
     /// Prune old snapshots beyond `max_snapshots`.
@@ -223,8 +250,6 @@ impl GeometricStore for MemoryStore {
         };
         self.next_snapshot_id += 1;
         self.snapshots.push(snapshot);
-        self.current_state = Some(state.clone());
-        self.current_clock = clock.clone();
         self.prune_snapshots();
     }
 
@@ -237,29 +262,20 @@ impl GeometricStore for MemoryStore {
     }
 
     fn append_operation(&mut self, delta: StateDelta) -> Result<(), DeltaApplyError> {
-        // Validate before recording anything, so an inapplicable delta
-        // leaves the store exactly as it was.
-        let next_state = if let Some(ref state) = self.current_state {
-            let mut next = state.clone();
-            crate::delta::apply_delta(&mut next, &delta)?;
-            Some(next)
-        } else {
-            // No state to apply against yet: the state-independent check
-            // still holds (a compressed transform must have a finite
-            // exponential).
-            delta.check_transform()?;
-            None
+        // Validate against the state the log will apply it to — replayed,
+        // not cached — and before anything is recorded, so a refusal leaves
+        // the store exactly as it was.
+        let Some(mut next) = self.replayed_state()? else {
+            return Err(DeltaApplyError::NoState);
         };
-        self.current_state = next_state;
-        self.current_clock.update(&delta.to_clock);
+        crate::delta::apply_delta(&mut next, &delta)?;
 
-        let op = StoredOperation {
+        self.operations.push_back(StoredOperation {
             delta,
             sequence: self.next_sequence,
             compacted: false,
-        };
+        });
         self.next_sequence += 1;
-        self.operations.push_back(op);
 
         // Auto-compact if needed
         if self.should_compact() {
@@ -285,10 +301,19 @@ impl GeometricStore for MemoryStore {
     }
 
     fn compact(&mut self) -> Option<Snapshot> {
-        let state = self.current_state.clone()?;
+        let base = self.snapshots.last().cloned()?;
+        // The state according to the log. A log that does not replay is not
+        // compactable: nothing is dropped, and `None` says so.
+        let state = self.replay(Some(&base), self.operations.iter()).ok()??;
+        // The snapshot's clock covers exactly what it subsumes.
+        let mut clock = base.clock.clone();
+        for op in &self.operations {
+            if base.clock.happens_before(&op.delta.to_clock) {
+                clock.update(&op.delta.to_clock);
+            }
+        }
 
-        // Create new snapshot
-        self.save_snapshot(&state, &self.current_clock.clone());
+        self.save_snapshot(&state, &clock);
 
         // Clear operations (they're now in the snapshot)
         self.operations.clear();
@@ -314,8 +339,6 @@ impl GeometricStore for MemoryStore {
     fn clear(&mut self) {
         self.snapshots.clear();
         self.operations.clear();
-        self.current_state = None;
-        self.current_clock = VectorClock::new();
         self.next_snapshot_id = 0;
         self.next_sequence = 0;
     }
@@ -573,7 +596,7 @@ mod tests {
             .expect("the recorded log replays")
             .unwrap();
         let ops_before = store.operations_since_sequence(0).len();
-        let clock_before = store.current_clock.clone();
+        let snapshots_before = store.stats().snapshot_count;
 
         let mut to_clock = VectorClock::new();
         to_clock.tick(node);
@@ -593,7 +616,91 @@ mod tests {
             state_before.scalar_part().to_bits()
         );
         assert_eq!(store.operations_since_sequence(0).len(), ops_before);
-        assert_eq!(store.current_clock, clock_before);
+        assert_eq!(store.stats().snapshot_count, snapshots_before);
+    }
+
+    fn ticked(node: Uuid, n: u64) -> VectorClock {
+        let mut clock = VectorClock::new();
+        for _ in 0..n {
+            clock.tick(node);
+        }
+        clock
+    }
+
+    // Compaction snapshots the state according to the LOG — the latest
+    // snapshot plus every operation causally after it — never a cached
+    // one. (Round 2: `save_snapshot` reset the cache to the snapshot's own
+    // state while operations newer than that snapshot sat in the log;
+    // compaction then baked the cache in and dropped them. Two `+1`
+    // operations over a snapshot of `1` compacted to `2`.)
+    #[test]
+    fn compaction_snapshots_the_log_not_a_cache() {
+        let node = Uuid::new_v4();
+        let mut store = MemoryStore::new();
+        store.save_snapshot(&GA3::scalar(10.0), &VectorClock::new());
+        let plus_one = |n: u64| {
+            StateDelta::additive(GA3::scalar(1.0), VectorClock::new(), ticked(node, n), node)
+        };
+        store.append_operation(plus_one(1)).expect("applicable");
+        // A second snapshot arrives with a clock the pending operation is
+        // NOT after: the replay is `10 + 1 = 11` either way.
+        store.save_snapshot(&GA3::scalar(5.0), &VectorClock::new());
+        let replayed = store.get_current_state().expect("replays").unwrap();
+        assert_eq!(replayed.scalar_part(), 6.0);
+
+        store.append_operation(plus_one(2)).expect("applicable");
+        let snapshot = store.compact().expect("there is a snapshot to replay from");
+        assert_eq!(
+            snapshot.state.scalar_part(),
+            7.0,
+            "5 + two pending operations"
+        );
+        assert_eq!(
+            store
+                .get_current_state()
+                .expect("replays")
+                .unwrap()
+                .scalar_part(),
+            7.0
+        );
+        let recovered = recover_state(&store).expect("replays").unwrap();
+        assert_eq!(recovered.state.scalar_part(), 7.0);
+        assert_eq!(
+            recovered.clock,
+            ticked(node, 2),
+            "the snapshot's clock covers what it subsumed"
+        );
+    }
+
+    // No snapshot, no state — for writes as for reads. An operation recorded
+    // against nothing cannot be validated against the state it will later
+    // meet; one such (`exp(709)` against a later snapshot of `10`) left the
+    // log permanently unreplayable and uncompactable.
+    #[test]
+    fn append_without_a_snapshot_is_refused_and_records_nothing() {
+        let node = Uuid::new_v4();
+        let mut store = MemoryStore::new();
+        let delta =
+            StateDelta::additive(GA3::scalar(1.0), VectorClock::new(), ticked(node, 1), node);
+        assert!(store.append_operation(delta).is_err());
+        assert_eq!(store.stats().operation_count, 0);
+        assert_eq!(
+            store
+                .get_current_state()
+                .expect("no snapshot is not an error"),
+            None
+        );
+
+        store.save_snapshot(&GA3::scalar(1.0), &VectorClock::new());
+        store
+            .append_operation(StateDelta::additive(
+                GA3::scalar(1.0),
+                VectorClock::new(),
+                ticked(node, 2),
+                node,
+            ))
+            .expect("there is a state to apply against now");
+        assert_eq!(store.stats().operation_count, 1);
     }
 
     #[test]

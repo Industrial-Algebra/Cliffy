@@ -21,7 +21,7 @@ All notable changes to Cliffy are documented here. Format follows
     0.25.0's `coefficient_norm` is a scaled coefficient L2. Measured with
     the reviews' differential harness — the round-3 one, which parses
     binary64 exactly — `develop` (`9cc98eb`) against #366 at the round-3
-    code HEAD `088e939` (the round-2 figures were taken at `1324890`):
+    code HEAD `355e1ce` (the round-2 figures were taken at `1324890`):
     - `Rotor::from_axis_angle`: 0/36 probe rotors changed.
     - `Rotor::to_amari_rotor`: 7/36 rotors (18 coefficients) differ from
       `develop`, all within 15 ulp. Against the exact conversion of the
@@ -246,7 +246,7 @@ All notable changes to Cliffy are documented here. Format follows
     `cliffy_test::unit_sphere().project` and `cliffy_wasm::unit_sphere()
     .project` returned the zero vector — and for a `1e-200` point, which
     came back unprojected.
-  - **Review round 3** (code HEAD `088e939`): twenty-one findings, each
+  - **Review round 3** (code HEAD `355e1ce`): twenty-one findings, each
     replayed with the reviewer's harness before any fix. Six were P1: a
     subnormal point projected to NaNs — the round-2 fallback multiplied
     by `1/largest`, which is `inf` once `largest` is subnormal — and a
@@ -262,18 +262,21 @@ All notable changes to Cliffy are documented here. Format follows
     integer-grid domain (R3.9), `since = "TBD"` failing a lint it passes
     (R3.17), and the typed rotor's "one ulp" (R3.7).
   - `Vector::mv` is private; test code uses `as_multivector()`.
-- Adoption evidence at code HEAD `35554a6`: **360 nextest + 32 doctests
-  green on the pinned nightly AND stable (1.101.0)** (313 on `develop`),
-  clippy `-D warnings --all-targets --all-features` both lanes, rustdoc
-  `-D warnings` both lanes, **wasm lane in headless Chrome and Firefox —
-  lib 2/2 and integration 44/44 in each, zero rustc warnings on the
-  wasm32 target**, `cliffy-tsukoshi` typecheck + build + 174 vitest, the
-  examples workspace typecheck + 13 builds, `create-cliffy` build. Parity
-  fixture `observation-set-parity.json`: 11 cases byte-stable, one added
-  (`rotor_scale_invariant`) — md5 `f61c743…` → `680b14bd…`;
+- Adoption evidence at code HEAD `355e1ce` (review round 3): **375
+  nextest + 32 doctests green on the pinned nightly AND stable (1.101.0)**
+  (360 before the round, 313 on `develop`), clippy `-D warnings
+  --all-targets --all-features` both lanes, rustdoc `-D warnings` both
+  lanes, **wasm lane in headless Chrome and Firefox — lib 2/2 and
+  integration 45/45 in each, zero rustc warnings on the wasm32 target**
+  (run with Nix-provided `chromium`/`chromedriver` and
+  `firefox`/`geckodriver`; wasm-pack's own downloaded driver does not
+  start on this host), `cliffy-tsukoshi` typecheck + build + 174 vitest,
+  the examples workspace typecheck + 13 builds, `create-cliffy` build.
+  Parity fixture `observation-set-parity.json`: 11 cases byte-stable,
+  one added (`rotor_scale_invariant`) — md5 `680b14bd…`;
   `ts-emitted-wire.json` `5f224136…` unchanged. The bit-level changes
-  above were measured with the review's differential harness and an exact
-  oracle; they are documented here, not denied.
+  above were measured with the review's differential harness and its
+  exact oracle; they are documented here, not denied.
 - Stable-lane lint repairs required by clippy 1.101.0 on code this change
   does not otherwise touch (behaviour-identical): `ui_organism.rs` index
   loops iterate the grid directly (`needless_range_loop`), and the

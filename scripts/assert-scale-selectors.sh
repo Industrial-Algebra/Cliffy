@@ -27,10 +27,11 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
+# CI's tiers. (scale_10000 exists but is local-only: ~68 GB resident.)
 TIERS=(
   scale_100
   scale_1000
-  scale_10000
+  scale_2000
   lossy_mesh_reports_missing_fraction
 )
 

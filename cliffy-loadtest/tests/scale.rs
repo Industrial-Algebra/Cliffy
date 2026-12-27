@@ -99,10 +99,29 @@ fn scale_1000() {
     assert!(obs >= 1000 * 5);
 }
 
+/// The CI ceiling: 2,000 users over hierarchical gossip. Full replication
+/// costs ~340 bytes per (replica × observation) held, so a 2,000-user run
+/// with 2 observations each (8M entries) needs ~3.2 GB — inside a GitHub
+/// runner's 7 GB. The founding number itself cannot be: see `scale_10000`.
+#[test]
+#[ignore = "scale test — run by CI's Scale Tests job with --ignored"]
+fn scale_2000() {
+    let (users, obs, rounds, wall) = run_scale(2_000, 2, tier_10k_topology());
+    eprintln!("scale_2000: {users} users, {obs} observations, {rounds} rounds, {wall:?}");
+    assert!(obs >= 2_000 * 2);
+}
+
 /// The founding number. 10,000 concurrent users, Google-Docs-scale claim,
 /// over a gossip topology that scales (O(10) neighbours per peer).
+///
+/// **NOT a CI test** — it is the honest local measurement. Full replication
+/// of the CRDT costs ~340 bytes per (replica × observation): 10,000 users
+/// holding 20,000 observations is 2×10⁸ entries ≈ 68 GB resident. CI's
+/// runner (7 GB) is OOM-killed. The finding is about the replication
+/// factor of a G-Set at Google Docs scale, and the instrument's job is to
+/// report it: `scale_2000` is CI's ceiling, this is the truth it points at.
 #[test]
-#[ignore = "scale test — 10k users; run by CI's Scale Tests job with --ignored"]
+#[ignore = "68 GB resident at 10k×2 — local only; CI runs scale_2000"]
 fn scale_10000() {
     let (users, obs, rounds, wall) = run_scale(10_000, 2, tier_10k_topology());
     eprintln!(

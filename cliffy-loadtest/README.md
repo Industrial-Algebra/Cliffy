@@ -103,24 +103,33 @@ let lossy = LatencyModel::custom(30.0 /*base ms*/, 5.0 /*variance*/, 0.05 /*loss
 Each asserts the union oracle. Measured on the reference machine, 2–10
 observations per user, no packet loss:
 
-| Test | Users | Topology | Rounds | Wall time |
-|---|---|---|---|---|
-| `scale_100` | 100 | full mesh | 1 | ~0.1 s |
-| `scale_1000` | 1,000 | full mesh | 1 | ~2 s |
-| `scale_10000` | 10,000 | hierarchical, fanout 10 | 8 | ~2.5 min |
+| Test | Users | Topology | Rounds | Wall | Resident |
+|---|---|---|---|---|---|
+| `scale_100` | 100 | full mesh | 1 | ~0.06 s | small |
+| `scale_1000` | 1,000 | full mesh | 1 | ~2 s | small |
+| `scale_2000` | 2,000 | hierarchical, fanout 10 | 7 | ~10 s | ~3.2 GB |
+| `scale_10000` *(local only)* | 10,000 | hierarchical, fanout 10 | 8 | ~2.5 min | **~68 GB** |
 
-Measured with `--exact` per test. (An earlier reading of "~7.5 min" for
-`scale_1000` was the substring selector running three tiers at once —
-`scale_1000` is a substring of `scale_10000` — not the test's cost. CI now
-selects each tier with `--exact`, and the guard asserts exactly one match.)
+CI runs the first three (and a lossy-mesh honesty test), each selected
+with `--exact`. Two findings the instrument produced about itself:
 
-**Full mesh is infeasible at 10,000 users** and the instrument says so
-rather than hiding it: the first round would ship ~2×10⁸ delta entries and
-the process is OOM-killed (observed). A gossip topology with O(10)
-neighbours per peer is what a real 10,000-user deployment looks like, and
-it converges in 8 rounds. CI also runs `scripts/assert-scale-selectors.sh`
-first, which fails the job if any scale selector matches zero tests — the
-vacuity that let the previous version stay green for nine months.
+- **The replication law.** A G-Set replicated to every peer costs **~340
+  bytes per (replica × observation) held**. 10,000 users holding 20,000
+  observations is 2×10⁸ entries ≈ 68 GB — the OOM killer ends the process
+  on a 7 GB CI runner. That is the real cost of "everyone holds the whole
+  document" at the founding number, and `scale_2000` is where CI stops.
+  `scale_10000` remains as the local measurement of the claim itself.
+- **Full mesh is infeasible at 10,000 users** regardless of memory: the
+  first round ships ~2×10⁸ delta entries. A gossip topology with O(10)
+  neighbours per peer is what a real 10,000-user deployment looks like.
+
+`scripts/assert-scale-selectors.sh` runs first in CI and fails the job if
+a tier's `--exact` selector resolves to anything but exactly one test. (A
+bare `scale_100` also matches `scale_1000`/`scale_10000` — an earlier CI
+run ground the 1000-user mesh inside its "100-user" step. The same
+substring bug produced a "~7.5 min" misreading of `scale_1000`, whose real
+cost is 2 s.) Before WS-L these selectors matched zero tests behind
+`|| true` and the job stayed green for nine months.
 
 ## License
 

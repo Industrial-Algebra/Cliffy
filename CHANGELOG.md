@@ -46,10 +46,19 @@ All notable changes to Cliffy are documented here. Format follows
   PRs that touch the instrument (it was main/develop-only, so this PR's
   own subject could merge with the job skipped — a green check that ran
   nothing). **First measurements ever** (`--exact`, reference machine):
-  100 users ~0.1 s; 1,000 users (full mesh) ~2 s / 1 round; **10,000
-  users (hierarchical gossip, fanout 10) 8 rounds / ~2.5 min.** Full mesh
-  is infeasible at 10k (~2×10⁸ first-round delta entries; OOM-observed) —
-  reported, not hidden.
+  100 users ~0.06 s; 1,000 users (full mesh) ~2 s / 1 round; 2,000 users
+  (hierarchical gossip, fanout 10) 7 rounds / ~10 s / ~3.2 GB; **10,000
+  users 8 rounds / ~2.5 min / ~68 GB** (local only — see below). Full
+  mesh is infeasible at 10k (~2×10⁸ first-round delta entries) — reported,
+  not hidden.
+- **The replication law (a finding about the CRDT, produced by the
+  instrument):** a G-Set replicated to every peer costs **~340 bytes per
+  (replica × observation) held** — 10,000 users × 20,000 observations is
+  2×10⁸ entries ≈ 68 GB, which OOM-kills a 7 GB CI runner. `scale_2000`
+  is CI's ceiling; `scale_10000` is the local measurement of the founding
+  number with that law documented. This is the honest cost of "every
+  peer holds the whole document" at Google-Docs scale, and the first
+  quantitative argument for WS3 (GPU/sparse) and delta-retention designs.
 - `tokio` / `tokio-test` dropped (nothing was async; the README's async
   builder was fiction). README rewritten against the shipped API and made
   falsifiable (`tests/readme_samples.rs` compiles and runs every sample);

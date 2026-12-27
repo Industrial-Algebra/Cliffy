@@ -333,6 +333,16 @@ pub enum DeltaApplyError {
     /// the store holds no snapshot, so
     /// there is no state to apply the delta against. It is not recorded.
     NoState,
+    /// [`GeometricStore::append_operation`](crate::storage::GeometricStore::append_operation)
+    /// or replay: the state's clock does not reach the delta's `from_clock`.
+    /// An operation the delta was computed on top of is not in the log.
+    /// Not recorded; a log that replays to this is not replayed.
+    MissingPrerequisite,
+    /// [`GeometricStore::append_operation`](crate::storage::GeometricStore::append_operation):
+    /// the log's clock already covers the delta's `to_clock`. The operation
+    /// was applied already, or reuses a tick. Not recorded, so never applied
+    /// twice.
+    DuplicateOperation,
 }
 
 impl std::fmt::Display for DeltaApplyError {
@@ -346,6 +356,12 @@ impl std::fmt::Display for DeltaApplyError {
                 write!(f, "no delta encoding represents this state transition")
             }
             Self::NoState => write!(f, "the store holds no snapshot to apply the delta against"),
+            Self::MissingPrerequisite => {
+                write!(f, "the state's clock does not reach the delta's from_clock")
+            }
+            Self::DuplicateOperation => {
+                write!(f, "the log's clock already covers the delta's to_clock")
+            }
         }
     }
 }

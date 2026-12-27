@@ -63,6 +63,20 @@ impl VectorClock {
         has_smaller
     }
 
+    /// Whether this clock is at or before `other`: no entry of this clock
+    /// is greater than `other`'s. The non-strict form of
+    /// [`happens_before`](Self::happens_before), and reflexive.
+    #[must_use]
+    pub fn at_or_before(&self, other: &Self) -> bool {
+        self.happens_before(other) || self == other
+    }
+
+    /// Whether this clock has no tick: no non-zero entry.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.clocks.values().all(|&t| t == 0)
+    }
+
     #[must_use]
     pub fn concurrent(&self, other: &Self) -> bool {
         !self.happens_before(other) && !other.happens_before(self)

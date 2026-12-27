@@ -42,6 +42,14 @@ use cliffy_core::GA3;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 
+/// Whether `clock` covers an operation that ended at `to_clock`: the
+/// operation is already part of the state `clock` describes. It is when
+/// `clock` has every tick of `to_clock`. The empty clock carries no tick,
+/// so nothing covers an operation without one.
+fn is_covered(to_clock: &VectorClock, clock: &VectorClock) -> bool {
+    !to_clock.is_empty() && to_clock.at_or_before(clock)
+}
+
 /// A snapshot of the geometric state at a point in time.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Snapshot {
@@ -85,21 +93,28 @@ pub trait GeometricStore {
 
     /// Append an operation to the log.
     ///
-    /// Append an operation, validated against the state the log will apply
-    /// it to.
+    /// Append an operation, validated against the state and the clock the
+    /// log will apply it to.
     ///
-    /// Refuses a delta that cannot be applied ([`DeltaApplyError`]) and
-    /// leaves the store exactly as it was — an inapplicable delta is never
-    /// recorded.
+    /// Refuses a delta that is not applicable, or that cannot be applied
+    /// ([`DeltaApplyError`]), and leaves the store exactly as it was: what
+    /// is acknowledged is in the log, and will be recovered.
     ///
     /// # Errors
     ///
     /// [`DeltaApplyError::NoState`] when the store holds no snapshot to
-    /// apply against; otherwise the [`DeltaApplyError`] that applying
+    /// apply against; [`DeltaApplyError::MissingPrerequisite`] when the
+    /// replayed state's clock does not reach `delta.from_clock`;
+    /// [`DeltaApplyError::DuplicateOperation`] when it already covers
+    /// `delta.to_clock`; otherwise the [`DeltaApplyError`] that applying
     /// `delta` to the replayed state raises.
     fn append_operation(&mut self, delta: StateDelta) -> Result<(), DeltaApplyError>;
 
-    /// Get all operations since a given clock.
+    /// All recorded operations that `clock` does not cover: the ones an
+    /// observer at `clock` has not seen. An operation is covered when
+    /// `clock` has every tick of its `to_clock` — it is concurrent with
+    /// neither: an operation concurrent with `clock` is not covered, and an
+    /// operation without a clock is never covered.
     fn operations_since(&self, clock: &VectorClock) -> Vec<StoredOperation>;
 
     /// Get all operations since a given sequence number.
@@ -189,39 +204,54 @@ impl MemoryStore {
 
     /// Get the current state by replaying from snapshot.
     ///
-    /// `Err` if a recorded delta fails to apply — which `append_operation`
-    /// prevents, so it would mean a corrupted log — rather than a silently
-    /// wrong state.
+    /// `Err` rather than a silently wrong state when a recorded delta fails
+    /// to apply, or when the state it is applied to does not reach its
+    /// `from_clock`. [`append_operation`](GeometricStore::append_operation)
+    /// prevents both against the snapshot current at append time; a
+    /// snapshot saved after it — [`save_snapshot`](GeometricStore::save_snapshot)
+    /// is not validated against pending operations — can bring either
+    /// about.
     ///
     /// # Errors
-    /// The [`DeltaApplyError`] raised by the first recorded delta that
-    /// fails to apply.
+    /// The [`DeltaApplyError`] raised by the first recorded delta that is
+    /// refused.
     pub fn get_current_state(&self) -> Result<Option<GA3>, DeltaApplyError> {
-        Self::replay(self.snapshots.last(), self.operations.iter())
+        self.replayed().map(|state| state.map(|(state, _)| state))
     }
 
-    /// Replay `ops` on top of `snapshot` — the state according to a log.
-    /// Every operation whose `to_clock` is causally after the snapshot's
-    /// clock is applied, in order; the others are recorded but not part of
-    /// the state. `None` without a snapshot.
+    /// Replay `ops` on top of `snapshot` — the state and its clock
+    /// according to a log.
+    ///
+    /// The clock starts at the snapshot's and advances to each applied
+    /// operation's `to_clock`. In order: an operation the clock covers is
+    /// skipped — it is in the snapshot, or was applied earlier in the log;
+    /// one whose `from_clock` the clock does not reach is refused with
+    /// [`DeltaApplyError::MissingPrerequisite`]; any other is applied.
+    /// `None` without a snapshot.
     fn replay<'a>(
         snapshot: Option<&Snapshot>,
         ops: impl Iterator<Item = &'a StoredOperation>,
-    ) -> Result<Option<GA3>, DeltaApplyError> {
+    ) -> Result<Option<(GA3, VectorClock)>, DeltaApplyError> {
         let Some(snapshot) = snapshot else {
             return Ok(None);
         };
         let mut state = snapshot.state.clone();
+        let mut clock = snapshot.clock.clone();
         for op in ops {
-            if snapshot.clock.happens_before(&op.delta.to_clock) {
-                crate::delta::apply_delta(&mut state, &op.delta)?;
+            if is_covered(&op.delta.to_clock, &clock) {
+                continue;
             }
+            if !op.delta.from_clock.at_or_before(&clock) {
+                return Err(DeltaApplyError::MissingPrerequisite);
+            }
+            crate::delta::apply_delta(&mut state, &op.delta)?;
+            clock.update(&op.delta.to_clock);
         }
-        Ok(Some(state))
+        Ok(Some((state, clock)))
     }
 
-    /// The state according to the whole log.
-    fn replayed_state(&self) -> Result<Option<GA3>, DeltaApplyError> {
+    /// The state and its clock according to the whole log.
+    fn replayed(&self) -> Result<Option<(GA3, VectorClock)>, DeltaApplyError> {
         Self::replay(self.snapshots.last(), self.operations.iter())
     }
 
@@ -261,12 +291,20 @@ impl GeometricStore for MemoryStore {
     }
 
     fn append_operation(&mut self, delta: StateDelta) -> Result<(), DeltaApplyError> {
-        // Validate against the state the log will apply it to — replayed,
-        // not cached — and before anything is recorded, so a refusal leaves
-        // the store exactly as it was.
-        let Some(mut next) = self.replayed_state()? else {
+        // Validate against the state and clock the log will apply it to —
+        // replayed, not cached — and before anything is recorded, so a
+        // refusal leaves the store exactly as it was. A delta whose
+        // predecessor is not in the log is inapplicable; one whose tick the
+        // log already covers was applied, or reuses a tick.
+        let Some((mut next, clock)) = self.replayed()? else {
             return Err(DeltaApplyError::NoState);
         };
+        if !delta.from_clock.at_or_before(&clock) {
+            return Err(DeltaApplyError::MissingPrerequisite);
+        }
+        if is_covered(&delta.to_clock, &clock) {
+            return Err(DeltaApplyError::DuplicateOperation);
+        }
         crate::delta::apply_delta(&mut next, &delta)?;
 
         self.operations.push_back(StoredOperation {
@@ -286,7 +324,7 @@ impl GeometricStore for MemoryStore {
     fn operations_since(&self, clock: &VectorClock) -> Vec<StoredOperation> {
         self.operations
             .iter()
-            .filter(|op| clock.happens_before(&op.delta.to_clock))
+            .filter(|op| !is_covered(&op.delta.to_clock, clock))
             .cloned()
             .collect()
     }
@@ -300,18 +338,13 @@ impl GeometricStore for MemoryStore {
     }
 
     fn compact(&mut self) -> Option<Snapshot> {
-        let base = self.snapshots.last().cloned()?;
-        // The state according to the log. A log that does not replay is not
-        // compactable: nothing is dropped, and `None` says so.
-        let state = Self::replay(Some(&base), self.operations.iter()).ok()??;
+        // Nothing to compact without a snapshot to replay from.
+        self.snapshots.last()?;
+        // The state and clock according to the log. A log that does not
+        // replay is not compactable: nothing is dropped, and `None` says
+        // so.
+        let (state, clock) = self.replayed().ok()??;
         // The snapshot's clock covers exactly what it subsumes.
-        let mut clock = base.clock.clone();
-        for op in &self.operations {
-            if base.clock.happens_before(&op.delta.to_clock) {
-                clock.update(&op.delta.to_clock);
-            }
-        }
-
         self.save_snapshot(&state, &clock);
 
         // Clear operations (they're now in the snapshot)
@@ -364,7 +397,7 @@ pub struct RecoveryResult {
     pub state: GA3,
     /// The recovered clock
     pub clock: VectorClock,
-    /// Number of operations replayed
+    /// Number of operations applied (not those the clock already covered)
     pub operations_replayed: usize,
     /// The snapshot ID used as base
     pub base_snapshot_id: Option<u64>,
@@ -372,14 +405,17 @@ pub struct RecoveryResult {
 
 /// Recover state from a store.
 ///
-/// Loads the latest snapshot and replays any subsequent operations.
-/// `Ok(None)` when there is no snapshot; `Err` when a recorded operation
-/// fails to apply (a corrupted log), never a silently wrong state.
+/// Loads the latest snapshot and replays the recorded operations on it, in
+/// order, under the clock of the state each is applied to: one the clock
+/// covers is skipped, one whose `from_clock` the clock does not reach is
+/// refused, any other is applied and advances the clock.
+/// `Ok(None)` when there is no snapshot; `Err` rather than a silently
+/// wrong state.
 ///
 /// # Errors
 ///
-/// The [`DeltaApplyError`] raised by the first recorded operation that
-/// fails to apply.
+/// The [`DeltaApplyError`] raised by the first recorded operation that is
+/// refused.
 pub fn recover_state(
     store: &impl GeometricStore,
 ) -> Result<Option<RecoveryResult>, DeltaApplyError> {
@@ -389,12 +425,19 @@ pub fn recover_state(
     let mut state = snapshot.state.clone();
     let mut clock = snapshot.clock.clone();
 
-    let ops = store.operations_since(&snapshot.clock);
-    let ops_count = ops.len();
+    let ops = store.operations_since_sequence(0);
+    let mut ops_count = 0;
 
     for op in ops {
+        if is_covered(&op.delta.to_clock, &clock) {
+            continue;
+        }
+        if !op.delta.from_clock.at_or_before(&clock) {
+            return Err(DeltaApplyError::MissingPrerequisite);
+        }
         crate::delta::apply_delta(&mut state, &op.delta)?;
         clock.update(&op.delta.to_clock);
+        ops_count += 1;
     }
 
     Ok(Some(RecoveryResult {
@@ -624,6 +667,181 @@ mod tests {
             clock.tick(node);
         }
         clock
+    }
+
+    fn plus_one(from: VectorClock, to: VectorClock, node: Uuid) -> StateDelta {
+        StateDelta::additive(GA3::scalar(1.0), from, to, node)
+    }
+
+    fn scalar(state: Result<Option<GA3>, DeltaApplyError>) -> Option<f64> {
+        state.expect("the log replays").map(|g| g.scalar_part())
+    }
+
+    // Concurrent operations are part of the state — with and without
+    // compaction, through both replay paths. (Round 3, R3.3.) Two `+1`
+    // operations from one base, one per node, are concurrent: neither
+    // `to_clock` is before the other. Replay applied only operations
+    // strictly after the snapshot's clock, so the second one was never
+    // applied — acknowledged, and then dropped by the next compaction as
+    // "covered", which it was not.
+    #[test]
+    fn concurrent_operations_are_recovered() {
+        let nodes = [Uuid::nil(), Uuid::from_u128(1), Uuid::from_u128(2)];
+        for threshold in [1, 2, 10] {
+            let mut store = MemoryStore::with_config(MemoryStoreConfig {
+                max_operations_before_compact: threshold,
+                ..MemoryStoreConfig::default()
+            });
+            store.save_snapshot(&GA3::scalar(1.0), &VectorClock::new());
+            let mut covered = VectorClock::new();
+            for (i, &node) in nodes.iter().enumerate() {
+                store
+                    .append_operation(plus_one(VectorClock::new(), ticked(node, 1), node))
+                    .expect("applicable");
+                covered.update(&ticked(node, 1));
+                let expected = 2.0 + i as f64;
+                assert_eq!(
+                    scalar(store.get_current_state()),
+                    Some(expected),
+                    "threshold {threshold}, {i}"
+                );
+                let recovered = recover_state(&store).expect("replays").unwrap();
+                assert_eq!(
+                    recovered.state.scalar_part(),
+                    expected,
+                    "threshold {threshold}, {i}"
+                );
+                assert_eq!(recovered.clock, covered, "threshold {threshold}, {i}");
+            }
+        }
+    }
+
+    // The same without compaction, on a snapshot that already holds one
+    // side: seeded from a peer at `{a:1}`, then the concurrent `{b:1}`
+    // arrives. (Round 3, R3.3.)
+    #[test]
+    fn a_concurrent_operation_on_a_snapshot_holding_the_other_is_recovered() {
+        let (a, b) = (Uuid::nil(), Uuid::from_u128(1));
+        let mut store = MemoryStore::new();
+        store.save_snapshot(&GA3::scalar(1.0), &ticked(a, 1));
+        store
+            .append_operation(plus_one(VectorClock::new(), ticked(b, 1), b))
+            .expect("applicable");
+        assert_eq!(scalar(store.get_current_state()), Some(2.0));
+        assert_eq!(store.operations_since(&ticked(a, 1)).len(), 1);
+        assert_eq!(store.stats().pending_operations, 1);
+        let recovered = recover_state(&store).expect("replays").unwrap();
+        assert_eq!(recovered.state.scalar_part(), 2.0);
+        assert_eq!(recovered.clock, ticked(a, 1).merge(&ticked(b, 1)));
+        let snapshot = store.compact().expect("compactable");
+        assert_eq!(snapshot.state.scalar_part(), 2.0);
+        assert_eq!(snapshot.clock, ticked(a, 1).merge(&ticked(b, 1)));
+        assert_eq!(scalar(store.get_current_state()), Some(2.0));
+    }
+
+    // An operation whose causal predecessor is not in the log is
+    // inapplicable, and refused: nothing is recorded, and it is accepted
+    // once the predecessor arrives. (Round 3, R3.4.)
+    #[test]
+    fn an_operation_whose_prerequisite_is_missing_is_refused() {
+        let a = Uuid::nil();
+        let mut store = MemoryStore::new();
+        store.save_snapshot(&GA3::scalar(0.0), &VectorClock::new());
+        assert_eq!(
+            store.append_operation(plus_one(ticked(a, 1), ticked(a, 2), a)),
+            Err(DeltaApplyError::MissingPrerequisite)
+        );
+        assert_eq!(store.stats().operation_count, 0);
+        assert_eq!(scalar(store.get_current_state()), Some(0.0));
+
+        store
+            .append_operation(plus_one(VectorClock::new(), ticked(a, 1), a))
+            .expect("the prerequisite");
+        store
+            .append_operation(plus_one(ticked(a, 1), ticked(a, 2), a))
+            .expect("applicable now");
+        assert_eq!(scalar(store.get_current_state()), Some(2.0));
+    }
+
+    // A snapshot saved after an append is validated against nothing: it
+    // can remove a pending operation's prerequisite. Replay then says so —
+    // the log is neither replayed against a state the operation was not
+    // computed from, nor compacted. (Round 3, R3.21.)
+    #[test]
+    fn a_replaced_snapshot_that_removes_a_prerequisite_makes_the_log_fail_to_replay() {
+        let (a, b) = (Uuid::nil(), Uuid::from_u128(1));
+        let mut store = MemoryStore::new();
+        store.save_snapshot(&GA3::scalar(0.0), &ticked(a, 1));
+        store
+            .append_operation(plus_one(ticked(a, 1), ticked(a, 1).merge(&ticked(b, 1)), b))
+            .expect("applicable against the snapshot current now");
+        store.save_snapshot(&GA3::scalar(0.0), &VectorClock::new());
+
+        assert_eq!(
+            store.get_current_state().map(|_| ()),
+            Err(DeltaApplyError::MissingPrerequisite)
+        );
+        assert_eq!(
+            recover_state(&store).map(|_| ()),
+            Err(DeltaApplyError::MissingPrerequisite)
+        );
+        assert!(store.compact().is_none(), "nothing is dropped");
+        assert_eq!(store.stats().operation_count, 1);
+    }
+
+    // An operation with an empty `to_clock` carries no clock: nothing can
+    // cover it, so it is applied — acknowledged, therefore recovered.
+    // (Author's finding, round 3: every clock subsumes the empty clock, so
+    // such an operation was recorded and never applied.)
+    #[test]
+    fn an_operation_with_an_empty_to_clock_is_applied() {
+        let a = Uuid::nil();
+        let mut store = MemoryStore::new();
+        store.save_snapshot(&GA3::scalar(0.0), &ticked(a, 1));
+        store
+            .append_operation(plus_one(VectorClock::new(), VectorClock::new(), a))
+            .expect("applicable");
+        assert_eq!(scalar(store.get_current_state()), Some(1.0));
+        assert_eq!(store.stats().pending_operations, 1);
+        assert_eq!(
+            recover_state(&store)
+                .expect("replays")
+                .unwrap()
+                .state
+                .scalar_part(),
+            1.0
+        );
+        let snapshot = store.compact().expect("compactable");
+        assert_eq!(snapshot.state.scalar_part(), 1.0);
+        assert_eq!(scalar(store.get_current_state()), Some(1.0), "applied once");
+    }
+
+    // An operation the log's clock already covers was applied, or reuses a
+    // tick: either way it is refused, and not applied twice. (Author's
+    // finding, round 3: before a compaction it was applied a second time,
+    // after one it was acknowledged and ignored.)
+    #[test]
+    fn an_operation_the_log_already_covers_is_refused() {
+        let a = Uuid::nil();
+        let mut store = MemoryStore::new();
+        store.save_snapshot(&GA3::scalar(0.0), &VectorClock::new());
+        let first = plus_one(VectorClock::new(), ticked(a, 1), a);
+        store.append_operation(first.clone()).expect("applicable");
+        assert_eq!(
+            store.append_operation(first),
+            Err(DeltaApplyError::DuplicateOperation)
+        );
+        assert_eq!(scalar(store.get_current_state()), Some(1.0));
+        assert_eq!(store.stats().operation_count, 1);
+
+        // The same operation against a snapshot that already holds its tick.
+        let mut seeded = MemoryStore::new();
+        seeded.save_snapshot(&GA3::scalar(1.0), &ticked(a, 1));
+        assert_eq!(
+            seeded.append_operation(plus_one(VectorClock::new(), ticked(a, 1), a)),
+            Err(DeltaApplyError::DuplicateOperation)
+        );
+        assert_eq!(seeded.stats().operation_count, 0);
     }
 
     // Compaction snapshots the state according to the LOG — the latest

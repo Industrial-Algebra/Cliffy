@@ -71,11 +71,14 @@ All notable changes to Cliffy are documented here. Format follows
 
 ### Fixed (0.4.0 record — `cliffy-loadtest`)
 
-- The 0.4.0 entry's workspace-wide version bump reached `cliffy-loadtest`
-  as a version bump only: its simulator still carried the pre-salvage merge.
-  This release is the first in which the crate's content matches its
-  version's identity as "the salvage release". The per-crate diff, not the
-  version number, is the record of what a release contains.
+- The 0.4.0 release touched `cliffy-loadtest` — seven files, +136/−71 —
+  without reaching its simulator's merge: at the `v0.4.0` tag,
+  `SimulatedUser::merge` still read `(a + b) * 0.5` under the doc comment
+  "CRDT merge via geometric mean" (`cliffy-loadtest/src/simulator.rs:116-120`
+  at that tag). The crate's version said 0.4.0, the salvage release, while
+  its merge predated the salvage. This is the first release in which the
+  crate's content matches its version's identity. The per-crate diff, not
+  the version number, is the record of what a release contains.
 
 ### Removed (breaking — Phase 2 WS0, the salvage reaches tsukoshi)
 

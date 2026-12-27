@@ -9,14 +9,17 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use uuid::Uuid;
 
-/// Two cells closer than this are coincident: no direction is defined
-/// between them, so the connection spring exerts no force.
+/// Two cells at most this far apart are coincident: no direction is
+/// defined between them, so no pair interaction takes place — no
+/// connection spring, no local force, no collision resolution.
 ///
-/// The physics layer owns this dead zone. Until amari-core 0.25 it was a
-/// side effect of the algebra backend's `1e-14` prune in `normalize` (a
-/// displacement below it normalized to zero, hence zero force). With the
-/// prune gone, the same separation would give a full-strength spring
-/// between cells at each other's position.
+/// The physics layer owns this dead zone; it is the layer's one definition
+/// of "coincident", exactly coincident and nearly coincident alike. Until
+/// amari-core 0.25 it was a side effect of the backend: the geometric
+/// product skipped every coefficient below `1e-14`, so a displacement that
+/// small had magnitude exactly `0` and failed every `distance > 0.0` gate.
+/// With an exact norm those gates would pass, and cells at each other's
+/// position would gain a full-strength spring and local forces.
 pub const MIN_SEPARATION: f64 = 1e-14;
 
 /// Scale to unit COEFFICIENT norm; the zero element when there is no unit
@@ -29,9 +32,11 @@ pub const MIN_SEPARATION: f64 = 1e-14;
 /// and it is robust over the whole `f64` range: a direction carried by the
 /// smallest subnormal is a unit vector, not NaN/inf.
 ///
-/// One consequence is deliberate: a collision between coincident cells now
-/// separates them along the unit direction of their displacement, where
-/// the pruned normal used to leave them stuck.
+/// One consequence is deliberate: a collision just OUTSIDE
+/// [`MIN_SEPARATION`] separates the pair along the unit direction of its
+/// displacement, where the pruned normal used to leave it stuck. Inside
+/// the dead zone a pair is coincident and is not resolved — there is no
+/// direction to separate along.
 pub(crate) fn unit_or_zero(mv: &GA3) -> GA3 {
     unit_coefficient_norm(mv).unwrap_or_else(Multivector::zero)
 }
@@ -584,7 +589,8 @@ impl PhysicsEngine {
                 let distance_vector = pos_b.clone() - pos_a.clone();
                 let distance = distance_vector.coefficient_norm();
 
-                if distance <= force.range && distance > 0.0 {
+                // Coincident pairs exert no local force (see `MIN_SEPARATION`).
+                if distance > MIN_SEPARATION && distance <= force.range {
                     let force_vector =
                         force.calculate_force_at(pos_a, self.cell_physics.get(id_a).unwrap());
 
@@ -661,7 +667,8 @@ impl PhysicsEngine {
                     // Collision threshold (simplified as unit radius)
                     let collision_distance = 1.0;
 
-                    if distance < collision_distance && distance > 0.0 {
+                    // Coincident pairs are not resolved (see `MIN_SEPARATION`).
+                    if distance > MIN_SEPARATION && distance < collision_distance {
                         self.resolve_collision(id_a, id_b, distance, collision_distance);
                     }
                 }
@@ -796,7 +803,7 @@ mod tests {
     use amari_core::Vector;
 
     // Two unit-mass, frictionless cells on the x-axis, collisions off.
-    fn two_cells(separation: f64) -> (PhysicsEngine, UICell) {
+    fn two_cells(separation: f64) -> (PhysicsEngine, UICell, UICell) {
         let a = UICell::new_at_position(UICellType::ButtonCore, GA3::zero());
         let b = UICell::new_at_position(UICellType::ButtonCore, vector3(separation, 0.0, 0.0));
         let mut engine = PhysicsEngine::new(PhysicsConfig {
@@ -811,21 +818,21 @@ mod tests {
             physics.mass = 1.0;
             physics.friction = 0.0;
         }
-        (engine, a)
+        (engine, a, b)
     }
 
     fn bits(mv: &GA3) -> Vec<u64> {
         (0..8).map(|i| mv.get(i).to_bits()).collect()
     }
 
-    // Cells closer than `MIN_SEPARATION` are coincident: there is no
+    // Cells at most `MIN_SEPARATION` apart are coincident: there is no
     // direction between them, so the connection spring exerts no force.
     // (This dead zone used to be a side effect of the algebra backend's
     // 1e-14 prune; at 5e-324 the unpruned direction was NaN/inf.)
     #[test]
     fn coincident_cells_exert_no_spring_force() {
         for separation in [5e-324, 1e-300, 1e-200, 1e-160, 1e-15, MIN_SEPARATION] {
-            let (mut engine, a) = two_cells(separation);
+            let (mut engine, a, _) = two_cells(separation);
             engine.step(1.0);
             let velocity = &engine.get_physics(&a.id()).unwrap().velocity;
             assert_eq!(
@@ -841,7 +848,7 @@ mod tests {
     #[test]
     fn spring_acts_just_outside_the_dead_zone() {
         let separation = 1e-6;
-        let (mut engine, a) = two_cells(separation);
+        let (mut engine, a, _) = two_cells(separation);
         engine.step(1.0);
         let velocity = engine.get_physics(&a.id()).unwrap().velocity.clone();
         let strength = PhysicsConfig::default().connection_spring_strength;
@@ -875,20 +882,66 @@ mod tests {
         assert_eq!(velocity.get(1).to_bits(), 5e-16_f64.to_bits());
     }
 
-    // Coincident cells that collide separate along the unit direction of
-    // their displacement (the pruned normal used to leave them stuck).
+    // The dead zone is the layer's ONE definition of "coincident": there
+    // is no direction between the cells, so no pair interaction — the
+    // connection spring, local forces, and collision resolution alike.
+    // The local forces kept a `distance > 0.0` gate, which the backend's old
+    // 1e-14 prune used to turn into a dead zone by accident; with an exact
+    // norm, a pair 1e-15 apart acquired a full-strength force. (Round 2,
+    // R2.13.)
     #[test]
-    fn coincident_cells_that_collide_separate() {
-        let a = UICell::new_at_position(UICellType::ButtonCore, GA3::zero());
-        let b = UICell::new_at_position(UICellType::ButtonCore, vector3(1e-300, 0.0, 0.0));
-        let mut engine = PhysicsEngine::new(PhysicsConfig::default());
-        engine.add_cell(&a);
-        engine.add_cell(&b);
-        engine.step(0.0);
-        let pa = engine.get_physics(&a.id()).unwrap().position_vector();
-        let pb = engine.get_physics(&b.id()).unwrap().position_vector();
-        let gap = (pb - pa).coefficient_norm();
-        assert!((gap - 1.0).abs() < 1e-9, "gap after collision = {gap}");
+    fn coincident_cells_exert_no_local_force() {
+        for kind in [ForceType::Gravity, ForceType::Alignment, ForceType::Damping] {
+            for separation in [5e-324, 1e-300, 1e-15, MIN_SEPARATION] {
+                let (mut engine, a, b) = two_cells(separation);
+                engine.add_local_force(
+                    a.id(),
+                    b.id(),
+                    Force::new(kind, 1.0, vector3(1.0, 0.0, 0.0)),
+                );
+                engine.step(1.0);
+                for cell in [&a, &b] {
+                    let velocity = &engine.get_physics(&cell.id()).unwrap().velocity;
+                    assert_eq!(
+                        bits(velocity),
+                        vec![0.0f64.to_bits(); 8],
+                        "{kind:?} at separation {separation:e}"
+                    );
+                }
+            }
+        }
+    }
+
+    // Just outside the dead zone a colliding pair separates along the unit
+    // direction of its displacement (the pruned normal used to leave it
+    // stuck). Inside it the pair is coincident and nothing moves: there is
+    // no direction to separate along — exactly coincident cells are the
+    // same case as nearly coincident ones. (Round 2, R2.13.)
+    #[test]
+    fn colliding_cells_separate_only_outside_the_dead_zone() {
+        fn gap_after_one_step(separation: f64) -> f64 {
+            let a = UICell::new_at_position(UICellType::ButtonCore, GA3::zero());
+            let b = UICell::new_at_position(UICellType::ButtonCore, vector3(separation, 0.0, 0.0));
+            let mut engine = PhysicsEngine::new(PhysicsConfig::default());
+            engine.add_cell(&a);
+            engine.add_cell(&b);
+            engine.step(0.0);
+            let pa = engine.get_physics(&a.id()).unwrap().position_vector();
+            let pb = engine.get_physics(&b.id()).unwrap().position_vector();
+            (pb - pa).coefficient_norm()
+        }
+        for separation in [0.0, 1e-300, 1e-15, MIN_SEPARATION] {
+            assert_eq!(
+                gap_after_one_step(separation).to_bits(),
+                separation.to_bits(),
+                "coincident cells at separation {separation:e} must not move"
+            );
+        }
+        let gap = gap_after_one_step(2.0 * MIN_SEPARATION);
+        assert!(
+            (gap - 1.0).abs() < 1e-9,
+            "gap just outside the dead zone = {gap}"
+        );
     }
     // A force pointed along the smallest subnormal has a finite unit
     // direction, not NaN/inf.

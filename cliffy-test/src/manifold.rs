@@ -149,11 +149,22 @@ impl ManifoldConstraint for MagnitudeConstraint {
     #[allow(clippy::arithmetic_side_effects)] // GA domain arithmetic: custom Multivector operators, pure and panic-free
     fn project(&self, point: &GA3) -> GA3 {
         let mag = point.coefficient_norm();
-        if mag > 1e-10 {
+        if mag.is_finite() && mag > 1e-10 {
             point * (self.target / mag)
         } else {
-            // Degenerate - can't normalize zero
-            point.clone()
+            // The norm is `0` or `inf` — under- or overflow of the naive
+            // square, for a point at a tiny or huge scale — or the point is
+            // zero. Rescale by the largest coefficient first: the scaled
+            // point has a norm in `[1, 2]` and the projection is exact in
+            // direction. Nothing to project when that coefficient is zero
+            // or not finite.
+            let largest = (0..8).map(|i| point.get(i).abs()).fold(0.0, f64::max);
+            if !largest.is_finite() || largest == 0.0 {
+                return point.clone();
+            }
+            let scaled = point * (1.0 / largest);
+            let scaled_mag = scaled.coefficient_norm();
+            scaled * (self.target / scaled_mag)
         }
     }
 
@@ -300,6 +311,36 @@ pub fn rotor_manifold() -> Manifold {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // A projection lands ON the manifold, at any scale. Dividing by
+    // `coefficient_norm` overflowed for `(MAX, MAX, 0)` — the projection
+    // was the zero vector, off the sphere — and a `1e-200` point, whose
+    // norm underflows, came back unprojected. (Round 2, R2.8.)
+    #[test]
+    fn projection_lands_on_the_manifold_at_any_scale() {
+        let sphere = MagnitudeConstraint::new(5.0);
+        let huge = vector(f64::MAX, f64::MAX, 0.0);
+        let projected = sphere.project(&huge);
+        assert!(sphere.satisfied(&projected), "coefficients {projected:?}");
+        let half = std::f64::consts::FRAC_1_SQRT_2;
+        assert!((projected.get(1) / 5.0 - half).abs() < 1e-12);
+        assert!((projected.get(2) / 5.0 - half).abs() < 1e-12);
+
+        let tiny = vector(1e-200, 0.0, 0.0);
+        let projected = MagnitudeConstraint::unit().project(&tiny);
+        assert!(MagnitudeConstraint::unit().satisfied(&projected));
+
+        // Through the public surface (review round 2, R2.8): the unit sphere
+        // contains its own projection of a multi-`MAX` point and of a tiny one.
+        let sphere = unit_sphere();
+        assert!(sphere.contains(&sphere.project(&huge)));
+        assert!(sphere.contains(&sphere.project(&tiny)));
+
+        // Nothing to project.
+        let zero = vector(0.0, 0.0, 0.0);
+        let coeffs = |m: &GA3| (0..8).map(|i| m.get(i).to_bits()).collect::<Vec<_>>();
+        assert_eq!(coeffs(&sphere.project(&zero)), coeffs(&zero));
+    }
 
     #[test]
     fn test_magnitude_constraint() {

@@ -424,10 +424,20 @@ impl Manifold {
         match constraint {
             ConstraintType::Magnitude(target) => {
                 let mag = point.coefficient_norm();
-                if mag > 1e-10 {
+                if mag.is_finite() && mag > 1e-10 {
                     point * (*target / mag)
                 } else {
-                    point.clone()
+                    // Norm `0` or `inf` (under- or overflow at a tiny or
+                    // huge scale), or the zero point: rescale by the
+                    // largest coefficient first; nothing to project when
+                    // that is zero or not finite.
+                    let largest = (0..8).map(|i| point.get(i).abs()).fold(0.0, f64::max);
+                    if !largest.is_finite() || largest == 0.0 {
+                        return point.clone();
+                    }
+                    let scaled = point * (1.0 / largest);
+                    let scaled_mag = scaled.coefficient_norm();
+                    scaled * (*target / scaled_mag)
                 }
             }
             ConstraintType::Scalar(target) => {
@@ -697,5 +707,45 @@ pub fn assert_zero(coeffs: &[f64], tolerance: f64) -> TestResult {
         TestResult::pass()
     } else {
         TestResult::fail_with_distance(mag, "Value should be zero")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A projection lands ON the manifold, at any scale. The mirror of
+    // `MagnitudeConstraint::project` divided by `coefficient_norm`, which
+    // overflows for `(MAX, MAX, 0)` — the projection was the zero vector,
+    // off the sphere — and underflows to `0` for a `1e-200` point, which
+    // came back unprojected. (Round 2, R2.8.)
+    #[test]
+    fn magnitude_projection_lands_on_the_manifold_at_any_scale() {
+        let point = GA3::from_coefficients(vec![0.0, f64::MAX, f64::MAX, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        let projected = Manifold::project_constraint(&ConstraintType::Magnitude(5.0), &point);
+        let norm = projected.coefficient_norm();
+        assert!((norm - 5.0).abs() < 1e-9, "norm {norm}");
+
+        let tiny = GA3::from_coefficients(vec![0.0, 1e-200, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        let projected = Manifold::project_constraint(&ConstraintType::Magnitude(1.0), &tiny);
+        assert!((projected.coefficient_norm() - 1.0).abs() < 1e-9);
+
+        let zero = GA3::zero();
+        let projected = Manifold::project_constraint(&ConstraintType::Magnitude(5.0), &zero);
+        assert_eq!(projected, zero, "nothing to project");
+
+        // Through the public surface (review round 2, R2.8).
+        let sphere = unit_sphere();
+        assert!(sphere.contains(&sphere.project(&[
+            0.0,
+            f64::MAX,
+            f64::MAX,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+        ])));
+        assert!(sphere.contains(&sphere.project(&[0.0, 1e-200, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,])));
     }
 }

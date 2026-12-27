@@ -56,14 +56,25 @@ fn scenarios_block() {
 /// README "Network topologies".
 #[test]
 fn topologies_block() {
-    let _mesh = NetworkTopology::FullMesh;
-    let _star = NetworkTopology::Star {
-        coordinator_index: 0,
-    };
-    let _ring = NetworkTopology::Ring;
-    let _gossip = NetworkTopology::Hierarchical {
-        fanout: 10,
-        levels: 3,
-    };
-    let _lossy = LatencyModel::custom(30.0, 5.0, 0.05, 0.0);
+    // Every topology the README names is a real variant, and each one
+    // gives node 0 at least one peer at 100 nodes.
+    let topologies = [
+        NetworkTopology::FullMesh,
+        NetworkTopology::Star {
+            coordinator_index: 0,
+        },
+        NetworkTopology::Ring,
+        NetworkTopology::Hierarchical {
+            fanout: 10,
+            levels: 3,
+        },
+    ];
+    for topology in &topologies {
+        assert!(
+            !topology.get_peers(1, 100).is_empty(),
+            "{topology:?}: node 1 has peers"
+        );
+    }
+    let lossy = LatencyModel::custom(30.0, 5.0, 0.05, 0.0);
+    assert_eq!(lossy.loss_rate, 0.05);
 }

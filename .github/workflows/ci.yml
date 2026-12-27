@@ -153,13 +153,14 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-wasm-test-
 
+      # Not `continue-on-error`: until WS-A round 2 these steps exited 1 on
+      # every run (the wasm32 test target did not compile) behind a green
+      # job badge.
       - name: Run WASM unit tests (Firefox)
         run: wasm-pack test --headless --firefox cliffy-wasm
-        continue-on-error: true
 
       - name: Run WASM unit tests (Chrome)
         run: wasm-pack test --headless --chrome cliffy-wasm
-        continue-on-error: true
 
   tsukoshi-checks:
     name: Tsukoshi Typecheck + Tests

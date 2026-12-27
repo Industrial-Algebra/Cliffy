@@ -163,9 +163,9 @@ fn test_event_emit_and_subscribe() {
     let _subscription = event.subscribe(callback_fn.clone());
 
     // Emit some values
-    event.emit(JsValue::from(1));
-    event.emit(JsValue::from(2));
-    event.emit(JsValue::from(3));
+    event.emit(&JsValue::from(1));
+    event.emit(&JsValue::from(2));
+    event.emit(&JsValue::from(3));
 
     let values = received.borrow();
     assert_eq!(*values, vec![1.0, 2.0, 3.0]);
@@ -197,8 +197,8 @@ fn test_event_map() {
     let callback_fn: &js_sys::Function = callback.as_ref().unchecked_ref();
     let _subscription = mapped.subscribe(callback_fn.clone());
 
-    event.emit(JsValue::from(5));
-    event.emit(JsValue::from(10));
+    event.emit(&JsValue::from(5));
+    event.emit(&JsValue::from(10));
 
     let values = received.borrow();
     assert_eq!(*values, vec![10.0, 20.0]);
@@ -230,10 +230,10 @@ fn test_event_filter() {
     let callback_fn: &js_sys::Function = callback.as_ref().unchecked_ref();
     let _subscription = filtered.subscribe(callback_fn.clone());
 
-    event.emit(JsValue::from(3));
-    event.emit(JsValue::from(7));
-    event.emit(JsValue::from(4));
-    event.emit(JsValue::from(10));
+    event.emit(&JsValue::from(3));
+    event.emit(&JsValue::from(7));
+    event.emit(&JsValue::from(4));
+    event.emit(&JsValue::from(10));
 
     let values = received.borrow();
     assert_eq!(*values, vec![7.0, 10.0]);
@@ -252,9 +252,9 @@ fn test_event_fold() {
     let fold_fn = Function::new_with_args("acc, n", "return acc + n");
     let sum = event.fold(JsValue::from(0), &fold_fn).unwrap();
 
-    event.emit(JsValue::from(1));
-    event.emit(JsValue::from(2));
-    event.emit(JsValue::from(3));
+    event.emit(&JsValue::from(1));
+    event.emit(&JsValue::from(2));
+    event.emit(&JsValue::from(3));
 
     assert_eq!(sum.sample().as_f64().unwrap(), 6.0);
 }
@@ -281,9 +281,9 @@ fn test_event_merge() {
     let callback_fn: &js_sys::Function = callback.as_ref().unchecked_ref();
     let _subscription = merged.subscribe(callback_fn.clone());
 
-    event1.emit(JsValue::from(1));
-    event2.emit(JsValue::from(2));
-    event1.emit(JsValue::from(3));
+    event1.emit(&JsValue::from(1));
+    event2.emit(&JsValue::from(2));
+    event1.emit(&JsValue::from(3));
 
     let values = received.borrow();
     assert_eq!(*values, vec![1.0, 2.0, 3.0]);
@@ -345,14 +345,15 @@ fn test_combine_function() {
 }
 
 #[wasm_bindgen_test]
-fn test_constant_and_behavior_functions() {
-    use cliffy_wasm::{behavior, constant};
+fn test_behavior_function() {
+    // `constant()` left the wasm surface with the typed-state cutover;
+    // `behavior()` is what remains.
+    use cliffy_wasm::behavior;
 
-    let c = constant(JsValue::from(42));
-    assert_eq!(c.sample().as_f64().unwrap(), 42.0);
-
-    let b = behavior(JsValue::from(100));
-    assert_eq!(b.sample().as_f64().unwrap(), 100.0);
+    let b = behavior(JsValue::from(42));
+    assert_eq!(b.sample().as_f64().unwrap(), 42.0);
+    b.set(JsValue::from(7));
+    assert_eq!(b.sample().as_f64().unwrap(), 7.0);
 }
 
 // ============================================================================
@@ -385,7 +386,7 @@ fn test_geometric_state_magnitude() {
     use cliffy_wasm::GeometricState;
 
     let state = GeometricState::from_vector(3.0, 4.0, 0.0);
-    let mag = state.coefficient_norm();
+    let mag = state.magnitude();
 
     assert!((mag - 5.0).abs() < 1e-10);
 }
@@ -462,10 +463,14 @@ fn test_rotor_xz_rotation() {
     let rotated = state.apply_rotor(&rotor);
     let vec = rotated.as_vector();
 
-    // Should become approximately (0, 0, -1)
+    // Becomes approximately (0, 0, +1): `xz` follows the same rule as `xy`
+    // below and above — `R = cos(θ/2) + sin(θ/2)·(−e13)` carries `e1` toward
+    // `+e3`, a right-hand rotation about `−y`. (This test expected `−e3`,
+    // the opposite orientation, while its `xy` sibling expects `+e2`; it
+    // had never run — the wasm32 target did not compile.)
     assert!(vec[0].abs() < 1e-10);
     assert!(vec[1].abs() < 1e-10);
-    assert!((vec[2] + 1.0).abs() < 1e-10);
+    assert!((vec[2] - 1.0).abs() < 1e-10);
 }
 
 #[wasm_bindgen_test]

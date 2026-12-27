@@ -360,6 +360,14 @@ pub fn generate_node_id() -> String {
 mod tests {
     use super::*;
 
+    // The JsValue-binding tests below need a JS runtime. Without this the
+    // wasm-bindgen runner skips the whole lib target in browser mode ("only
+    // configured to run in node.js") — and `wasm-pack test --node` skips the
+    // `run_in_browser` integration suite instead. With it, CI's browser
+    // steps run both targets.
+    #[cfg(target_arch = "wasm32")]
+    wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_browser);
+
     #[test]
     fn test_vector_clock_wasm() {
         let mut clock = VectorClock::new();
@@ -409,8 +417,12 @@ mod tests {
     // division by `inf` produced four zeros, and a zero quaternion was
     // inserted into the set. A NaN component was inserted as NaN. Both are
     // refused at the wire now, and nothing is recorded.
-    #[cfg(target_arch = "wasm32")] // JsValue errors — runs under wasm-pack test
-    #[test]
+    // JsValue errors cannot be constructed off-wasm, so this one needs the
+    // browser — and it must be a `#[wasm_bindgen_test]`: the wasm-bindgen
+    // test runner never registers a plain `#[test]` (round 2, R2.9: this
+    // test did not run).
+    #[cfg(target_arch = "wasm32")]
+    #[wasm_bindgen_test::wasm_bindgen_test]
     fn observe_rotor_refuses_a_non_normalizable_rotor() {
         let a = Uuid::new_v4().to_string();
         let mut set = ObservationSet::new();
@@ -427,19 +439,29 @@ mod tests {
         assert_eq!(set.len(), 1);
     }
 
-    #[cfg(target_arch = "wasm32")] // js_sys::Array — runs under wasm-pack test
-    #[test]
+    // js_sys::Array — browser only. `#[wasm_bindgen_test]`, not `#[test]`:
+    // the runner does not register plain tests (this one never ran either).
+    #[cfg(target_arch = "wasm32")]
+    #[wasm_bindgen_test::wasm_bindgen_test]
     fn test_observation_set_rotor_consensus() {
         let a = Uuid::new_v4().to_string();
         let mut set = ObservationSet::new();
-        set.observe_rotor(&a, 0.0, 1.0, 0.0, 0.0, 0.0).unwrap(); // identity
-        set.observe_rotor(&a, 1.0, 0.0, 1.0, 0.0, 0.0).unwrap(); // 180° x
+        set.observe_rotor(&a, 0.0, 1.0, 0.0, 0.0, 0.0)
+            .expect("identity");
+        // 90° about x: (cos 45°, sin 45°, 0, 0). The Markley mean of the
+        // identity and a 90° turn is unique — 22.5° about x. (This test
+        // used a 180° turn, where `M = diag(1, 1, 0, 0)` has a double
+        // eigenvalue and *any* `(a, b, 0, 0)` is a mean; it expected one
+        // particular tie-break. It had never run: plain `#[test]`.)
+        let half = std::f64::consts::FRAC_1_SQRT_2;
+        set.observe_rotor(&a, 1.0, half, half, 0.0, 0.0)
+            .expect("90 degrees about x");
         let consensus = set.rotor_consensus().expect("consensus exists");
-        // Mean of identity and 180°x: 90°x → w = x = √2/2 (up to sign).
         let w: f64 = consensus.get(0).as_f64().unwrap();
         let x: f64 = consensus.get(1).as_f64().unwrap();
-        assert!((w.abs() - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-9);
-        assert!((x.abs() - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-9);
+        let eighth = std::f64::consts::FRAC_PI_8;
+        assert!((w - eighth.cos()).abs() < 1e-9, "w = {w}");
+        assert!((x - eighth.sin()).abs() < 1e-9, "x = {x}");
     }
 
     #[test]

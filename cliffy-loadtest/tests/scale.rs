@@ -99,10 +99,11 @@ fn scale_1000() {
     assert!(obs >= 1000 * 5);
 }
 
-/// The CI ceiling: 2,000 users over hierarchical gossip. Full replication
-/// costs ~340 bytes per (replica × observation) held, so a 2,000-user run
-/// with 2 observations each (8M entries) needs ~3.2 GB — inside a GitHub
-/// runner's 7 GB. The founding number itself cannot be: see `scale_10000`.
+/// The CI ceiling: 2,000 users over hierarchical gossip. Each replica
+/// holds ~240–300 bytes per entry, and the simulator's round snapshot
+/// clones every set, so a 2,000-user run with 2 observations each (8M
+/// entries) peaks at ~3.2 GB — inside a GitHub runner's 7 GB. The
+/// founding number itself cannot be: see `scale_10000`.
 #[test]
 #[ignore = "scale test — run by CI's Scale Tests job with --ignored"]
 fn scale_2000() {
@@ -114,12 +115,13 @@ fn scale_2000() {
 /// The founding number. 10,000 concurrent users, Google-Docs-scale claim,
 /// over a gossip topology that scales (O(10) neighbours per peer).
 ///
-/// **NOT a CI test** — it is the honest local measurement. Full replication
-/// of the CRDT costs ~340 bytes per (replica × observation): 10,000 users
-/// holding 20,000 observations is 2×10⁸ entries ≈ 68 GB resident. CI's
-/// runner (7 GB) is OOM-killed. The finding is about the replication
-/// factor of a G-Set at Google Docs scale, and the instrument's job is to
-/// report it: `scale_2000` is CI's ceiling, this is the truth it points at.
+/// **NOT a CI test** — it is the honest local measurement. 10,000 users
+/// holding 20,000 observations is 2×10⁸ entries: the sets alone are
+/// ~240–300 bytes per entry (~50–60 GB), and the per-round snapshot
+/// clone pushes the process peak to ~68 GB (measured). CI's runner
+/// (7 GB) is OOM-killed. The finding is about the replication factor of
+/// a G-Set at Google Docs scale, and the instrument's job is to report
+/// it: `scale_2000` is CI's ceiling, this is the truth it points at.
 #[test]
 #[ignore = "68 GB resident at 10k×2 — local only; CI runs scale_2000"]
 fn scale_10000() {

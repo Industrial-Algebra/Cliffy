@@ -107,18 +107,23 @@ observations per user, no packet loss:
 |---|---|---|---|---|---|
 | `scale_100` | 100 | full mesh | 1 | ~0.06 s | small |
 | `scale_1000` | 1,000 | full mesh | 1 | ~2 s | small |
-| `scale_2000` | 2,000 | hierarchical, fanout 10 | 7 | ~10 s | ~3.2 GB |
+| `scale_2000` | 2,000 | hierarchical, fanout 10 | 7 | ~5 s | ~3.2 GB |
 | `scale_10000` *(local only)* | 10,000 | hierarchical, fanout 10 | 8 | ~2.5 min | **~68 GB** |
 
 CI runs the first three (and a lossy-mesh honesty test), each selected
 with `--exact`. Two findings the instrument produced about itself:
 
-- **The replication law.** A G-Set replicated to every peer costs **~340
-  bytes per (replica × observation) held**. 10,000 users holding 20,000
-  observations is 2×10⁸ entries ≈ 68 GB — the OOM killer ends the process
-  on a 7 GB CI runner. That is the real cost of "everyone holds the whole
-  document" at the founding number, and `scale_2000` is where CI stops.
-  `scale_10000` remains as the local measurement of the claim itself.
+- **Memory, measured three ways.** A replica's `ObservationSet` costs
+  **~240–300 bytes per held entry** — a `BTreeMap` over a 24-byte key and
+  a 136-byte observation (243 B/entry at the simulator's key distribution,
+  301 B/entry for a single 4M-entry set). The simulator's synchronous
+  round then clones *every* set into a round snapshot, so process memory
+  approaches **2× the sets** while a round runs. At 10,000 users × 2
+  observations (2×10⁸ entries) the process peaked at **~68 GB** — far
+  over a 7 GB CI runner even before the snapshot is counted. That is the
+  cost of "everyone holds the whole document" at the founding number:
+  `scale_2000` is where CI stops, and `scale_10000` remains as the local
+  measurement of it.
 - **Full mesh is infeasible at 10,000 users** regardless of memory: the
   first round ships ~2×10⁸ delta entries. A gossip topology with O(10)
   neighbours per peer is what a real 10,000-user deployment looks like.

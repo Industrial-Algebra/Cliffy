@@ -599,12 +599,19 @@ impl Simulation {
     /// than O(n³) clones. (Pre-WS-L this cloned every replica's full set
     /// and merged it into every peer — cubic, which is why `scale_1000`
     /// never finished: ~19 s per round at 500 users.)
+    ///
+    /// The cost this does pay: the round snapshot below is a DEEP CLONE of
+    /// every replica's set — O(total state) time and up to 2× resident
+    /// memory per round, even at steady state. That is the price of
+    /// synchronous-round semantics here; the lookups the version gate
+    /// saves are on top of it, not instead of it.
     fn sync_round(&mut self, metrics: &mut ThroughputMetrics) {
         let user_count = self.users.len();
 
         // One shared snapshot per round: peers read the state as of the
-        // round's start (the standard synchronous-gossip semantics), and
-        // no set is cloned per peer.
+        // round's start (the standard synchronous-gossip semantics). Each
+        // set is cloned exactly once per round — not once per peer. See
+        // the cost note on this method.
         let snapshot: Vec<std::sync::Arc<ObservationSet>> = self
             .users
             .iter()

@@ -69,25 +69,27 @@ impl Rotor {
 
     /// Create a rotor from an angle and bivector components
     ///
-    /// The bivector (xy, xz, yz) defines the rotation plane.
-    /// Components are normalized internally.
+    /// The bivector (xy, xz, yz) defines the rotation plane; its scale
+    /// carries no meaning (the components are normalized, robustly, at any
+    /// scale). A zero or non-finite plane gives the identity rotor.
     #[must_use]
     #[allow(clippy::arithmetic_side_effects)] // GA domain arithmetic: custom Multivector operators, pure and panic-free
     pub fn from_bivector_angle(angle: f64, xy: f64, xz: f64, yz: f64) -> Self {
         let half_angle = angle / 2.0;
 
-        // Create unit bivector
+        // Create the unit bivector of the rotation plane.
         // Note: Negate to match standard right-hand rotation convention
         let biv = Bivector::<3, 0, 0>::from_components(-xy, -xz, -yz);
         let biv_mv = GA3::from_bivector(&biv);
-        let mag = biv_mv.coefficient_norm();
 
-        if mag < 1e-10 {
-            // Degenerate case - return identity
+        // The plane is a direction; the scale of its components carries no
+        // meaning. Normalize robustly — dividing by `coefficient_norm`
+        // overflowed for a plane given at a large scale and left no plane
+        // at all; a magnitude gate mistook a small-scale plane for none.
+        let Some(biv_unit) = crate::unit_coefficient_norm(&biv_mv) else {
+            // No plane (the zero element, or a non-finite component).
             return Self::identity();
-        }
-
-        let biv_unit = &biv_mv * (1.0 / mag);
+        };
 
         // R = cos(θ/2) + sin(θ/2) * B
         let cos_part = GA3::scalar(half_angle.cos());
@@ -704,6 +706,35 @@ mod tests {
             bits(valid.to_amari_rotor().as_multivector()),
             bits(identity.as_multivector())
         );
+    }
+
+    // The rotation plane is a direction; its components' scale carries no
+    // meaning (they are normalized). The plane `e12 + e13 = e1 ∧ (e2 + e3)`
+    // given at `MAX` scale used to normalize to zero — `coefficient_norm`
+    // overflowed, `1/inf` is `0` — and π about it did nothing (`e3 -> 6e-33`
+    // where `-e2` was due). The same plane at `1e-300` was mistaken for no
+    // plane by a magnitude gate. (Round 2, R2.7.)
+    #[test]
+    fn from_bivector_angle_normalizes_the_plane_at_any_scale() {
+        // π in the plane `e1 ∧ (e2 + e3)` sends e3 to -e2.
+        let e3 = GA3::from_coefficients(vec![0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]);
+        let pi = std::f64::consts::PI;
+        for scale in [1.0, f64::MAX, 1e-300, 5e-324, 1e200] {
+            let rotor = Rotor::from_bivector_angle(pi, scale, scale, 0.0);
+            let got = rotor.transform(&e3);
+            assert!(
+                (got.get(2) + 1.0).abs() < 1e-12,
+                "scale {scale:e}: e2 coefficient {} (expected -1); rotor {:?}",
+                got.get(2),
+                (0..8).map(|i| got.get(i)).collect::<Vec<_>>()
+            );
+            for index in [0usize, 1, 3, 4, 5, 6, 7] {
+                assert!(
+                    got.get(index).abs() < 1e-12,
+                    "scale {scale:e}: stray coefficient {index}"
+                );
+            }
+        }
     }
 
     // A rotor whose bivector part is the smallest subnormal normalizes to

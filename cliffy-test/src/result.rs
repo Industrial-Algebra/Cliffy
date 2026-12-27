@@ -138,20 +138,30 @@ pub struct InvariantTestReport {
     pub probability_bound: Option<f64>,
 
     /// Whether the invariant was verified
+    ///
+    /// For a `Rare` invariant, `amari-flynn`'s verdict on the bound at its
+    /// fixed 95% confidence — the rule is stated on
+    /// [`RareInvariant::verify_with_smt`](crate::invariants::RareInvariant::verify_with_smt).
     pub verified: bool,
 
     /// Sample of failure errors (if any)
     pub sample_errors: Vec<GeometricError>,
 
-    /// Confidence interval for the failure rate estimate (lower, upper)
+    /// Wilson score interval at 95% for the observed failure rate (lower,
+    /// upper)
     ///
-    /// Computed using Hoeffding-based bounds from amari-flynn.
-    /// Only populated for Rare invariants verified with Monte Carlo.
+    /// A diagnostic, computed separately from `verified`: the verdict uses
+    /// a Hoeffding interval, not this one, and the two can read far apart
+    /// on a small clean sample. Only populated for Rare invariants
+    /// verified with Monte Carlo.
     pub confidence_interval: Option<(f64, f64)>,
 
-    /// Confidence level of the statistical verification (0.0 to 1.0)
+    /// The confidence at which the observed gap to the bound is
+    /// significant (0.0 to 1.0): `1 − 2·exp(−2n (bound − rate)²)`,
+    /// Hoeffding's tail at that gap.
     ///
-    /// Computed from the Hoeffding bound given sample count and epsilon.
+    /// A diagnostic, and not the confidence of `verified`, which is fixed
+    /// at 0.95.
     pub confidence_level: Option<f64>,
 }
 

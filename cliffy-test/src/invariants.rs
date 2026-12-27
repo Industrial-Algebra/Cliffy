@@ -248,14 +248,49 @@ where
     /// # What `verified` means
     ///
     /// The estimator's verdict, and nothing else: `report.verified` is
-    /// `true` exactly when the returned cross-check is `Verified` — the
-    /// observed failure rate's upper confidence bound lies below the
-    /// declared bound. That is an empirical acceptance rule at the report's
-    /// confidence level, not a proof. It is NOT the raw comparison
-    /// `failure_rate < bound`: by that rule one clean sample "verified"
-    /// any bound, with confidence `0.0` beside an `Inconclusive` verdict.
-    /// The report and the verdict are two views of ONE sampling pass —
-    /// dependent, not corroborating trials.
+    /// `true` exactly when the returned cross-check is `Verified`. That is
+    /// `amari-flynn`'s decision on the violation bound, at its fixed
+    /// confidence `1 − δ = 0.95` (`DEFAULT_DELTA`). With `p̂` the observed
+    /// failure rate and `ε = sqrt(ln(2/δ) / (2n))`:
+    ///
+    /// - `Verified` when `p̂ + ε <= bound`;
+    /// - `Violated` when `p̂ − ε > bound`;
+    /// - `Inconclusive` between the two.
+    ///
+    /// So 100 clean samples do not verify a bound of `0.1` (`ε = 0.1358`),
+    /// and 185 do (`ε = 0.0998`). A small clean sample is insufficient
+    /// evidence, not a pass. This is an empirical acceptance rule, not a
+    /// proof. It is NOT the raw comparison `failure_rate < bound`: by that
+    /// rule one clean sample "verified" any bound, with confidence `0.0`
+    /// beside an `Inconclusive` verdict. The report and the verdict are
+    /// two views of ONE sampling pass — dependent, not corroborating
+    /// trials.
+    ///
+    /// # The report's other numbers
+    ///
+    /// Two diagnostics, computed separately from that decision and from
+    /// one another (review round 3, R3.16):
+    ///
+    /// - `confidence_interval` is the Wilson score interval at 95% for
+    ///   `p̂`. It is a different interval from the Hoeffding one the
+    ///   verdict used, and tighter: 100 clean samples read `(0, 0.037)`
+    ///   here while the verdict's upper bound is `0.1358`.
+    /// - `confidence_level` is `1 − 2·exp(−2n(bound − p̂)²)`: the
+    ///   confidence at which the observed gap to the bound is
+    ///   Hoeffding-significant. It is not the confidence of `verified`,
+    ///   which is fixed.
+    ///
+    /// To reproduce a verdict from a report, use the rule above on
+    /// `failure_rate` and `samples`; neither diagnostic carries it.
+    ///
+    /// # Skipped samples
+    ///
+    /// A sample whose check returns [`TestResult::Skipped`] is not a
+    /// failure. The probability is unconditional over the `samples`
+    /// attempts, skips included (review round 3, R3.20): 185 skips verify a
+    /// bound of `0.1` as surely as 185 passes do. No estimate conditional
+    /// on the skip's precondition being met is made here, so a check that
+    /// skips often verifies less than its sample count suggests.
     ///
     /// # Panics
     ///
@@ -558,6 +593,80 @@ mod tests {
         });
         let _ = inv.verify_with_smt(1000);
         assert_eq!(calls.load(Ordering::Relaxed), 1000);
+    }
+
+    // The report says how `verified` was decided (review round 3, R3.16):
+    // `p̂ + sqrt(ln(2/δ)/(2n)) <= bound` at δ = 0.05, `Violated` when
+    // `p̂ − ε > bound`. Stated on `failure_rate` and `samples`, the rule
+    // reproduces every verdict; the turn for a clean bound of 0.1 is at
+    // 185 samples. The report's interval is Wilson's — a different
+    // interval — and its confidence is the gap's tail — a different
+    // number from the decision's fixed 0.95.
+    #[test]
+    fn rare_report_reproduces_its_verdict_by_the_stated_rule() {
+        let delta: f64 = 0.05;
+        let (mut clean_turn, mut violated_turn) = (None, None);
+        for n in [1usize, 99, 100, 184, 185, 1000] {
+            for failing in [false, true] {
+                let rare = RareInvariant::new("r", 0.1, move || {
+                    if failing {
+                        TestResult::Fail(GeometricError::new(1.0, "x"))
+                    } else {
+                        TestResult::Pass
+                    }
+                });
+                let (report, cross) = rare.verify_with_smt(n);
+                let eps = ((2.0 / delta).ln() / (2.0 * n as f64)).sqrt();
+                let rate = report.failure_rate;
+                let by_rule = if rate + eps <= 0.1 {
+                    VerificationResult::Verified
+                } else if rate - eps > 0.1 {
+                    VerificationResult::Violated
+                } else {
+                    VerificationResult::Inconclusive
+                };
+                assert_eq!(by_rule, cross, "n = {n}, failing = {failing}");
+                assert_eq!(report.verified, cross == VerificationResult::Verified);
+                if cross == VerificationResult::Verified {
+                    clean_turn.get_or_insert(n);
+                }
+                if cross == VerificationResult::Violated {
+                    violated_turn.get_or_insert(n);
+                }
+            }
+        }
+        assert_eq!(clean_turn, Some(185));
+        assert_eq!(violated_turn, Some(99));
+
+        let report = RareInvariant::new("r", 0.1, || TestResult::Pass).verify_probabilistic(100);
+        // Wilson score interval at 95% for 0 failures in 100: the upper
+        // end is `z² / (n + z²)`.
+        let z = 1.959_963_984_540_054_f64;
+        let upper = z * z / (100.0 + z * z);
+        let (lower, got) = report.confidence_interval.expect("populated");
+        assert!((got - upper).abs() < 1e-12, "Wilson {upper}, report {got}");
+        assert!(lower < 1e-12, "Wilson lower {lower}");
+        assert!(upper < 0.1358, "tighter than the verdict's Hoeffding bound");
+        let gap_tail = 1.0 - 2.0 * (-2.0 * 100.0 * 0.1_f64 * 0.1).exp();
+        let confidence = report.confidence_level.expect("populated");
+        assert!((confidence - gap_tail).abs() < 1e-12, "{confidence}");
+        assert!(
+            (confidence - 0.7293).abs() < 1e-4,
+            "not the decision's 0.95"
+        );
+    }
+
+    // A skipped sample is not a failure: the probability is unconditional
+    // over the attempts, skips included (review round 3, R3.20). Stated on
+    // `verify_with_smt`, and pinned: 185 skips verify a bound of 0.1, as
+    // 185 passes do.
+    #[test]
+    fn rare_skipped_samples_are_not_failures() {
+        let rare = RareInvariant::new("r", 0.1, || TestResult::Skipped("precondition".into()));
+        let report = rare.verify_probabilistic(185);
+        assert_eq!(report.failures, 0);
+        assert!(report.verified, "unconditional over attempts");
+        assert!(!rare.verify_probabilistic(184).verified);
     }
 
     #[test]

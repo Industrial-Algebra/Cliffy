@@ -61,8 +61,11 @@ All notable changes to Cliffy are documented here. Format follows
   OOM-kills a 7 GB CI runner. `scale_2000` is CI's ceiling; `scale_10000`
   is the local measurement of the founding number. It is a first
   quantitative argument for delta-retention and sparse (WS3) designs.
-- `tokio` / `tokio-test` dropped (nothing was async; the README's async
-  builder was fiction). README rewritten against the shipped API and made
+- Dead dependencies dropped from `cliffy-loadtest`: `tokio` /
+  `tokio-test` (nothing was async; the README's async builder was
+  fiction), `amari-core` (made dead by this very change — the simulator
+  no longer holds GA3), and the pre-existing phantoms `cliffy-core` and
+  `instant` (the code uses `std::time::Instant`). README rewritten against the shipped API and made
   falsifiable (`tests/readme_samples.rs` compiles and runs every sample);
   its "License: MIT" corrected to Apache-2.0.
 

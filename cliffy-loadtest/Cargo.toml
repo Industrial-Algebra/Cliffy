@@ -11,12 +11,8 @@ categories = ["development-tools::testing", "simulation"]
 
 [dependencies]
 # Core Cliffy crates
-cliffy-core = { version = "0.4.0", path = "../cliffy-core" }
 cliffy-protocols = { version = "0.4.0", path = "../cliffy-protocols" }
 cliffy-test = { version = "0.4.0", path = "../cliffy-test" }
-
-# Geometric algebra
-amari-core = { workspace = true }
 
 # Parallelism
 rayon = "1.12"
@@ -26,9 +22,6 @@ rand = "0.10.2"
 
 # Unique IDs
 uuid = { version = "1.24.0", features = ["v4"] }
-
-# Time measurement
-instant = "0.1"
 
 # Serialization for reports
 serde = { version = "1.0", features = ["derive"] }

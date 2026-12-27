@@ -138,9 +138,29 @@ fn test_behavior_subscribe() {
 #[wasm_bindgen_test]
 fn test_event_creation() {
     use cliffy_wasm::Event;
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use wasm_bindgen::closure::Closure;
 
-    // Should create without panic
-    let _event = Event::new();
+    // Two events are independent: a subscriber of one hears nothing from
+    // the other. (Asserted nothing until the wasm32 lane ran — review
+    // round 2, R2.1.)
+    let a = Event::new();
+    let b = Event::new();
+    let heard = Rc::new(Cell::new(0));
+    let counter = Rc::clone(&heard);
+    let callback = Closure::wrap(Box::new(move |_: JsValue| {
+        counter.set(counter.get() + 1);
+    }) as Box<dyn Fn(JsValue)>);
+    let callback_fn: &js_sys::Function = callback.as_ref().unchecked_ref();
+    let _subscription = a.subscribe(callback_fn.clone());
+
+    b.emit(&JsValue::from(1));
+    assert_eq!(heard.get(), 0);
+    a.emit(&JsValue::from(1));
+    assert_eq!(heard.get(), 1);
+
+    callback.forget();
 }
 
 #[wasm_bindgen_test]
@@ -668,7 +688,7 @@ fn test_translation_inverse() {
 
 #[wasm_bindgen_test]
 fn test_translation_lerp() {
-    use cliffy_wasm::Translation;
+    use cliffy_wasm::{GeometricState, Translation};
 
     let trans = Translation::new(10.0, 10.0, 10.0);
     let half = trans.lerp(0.5);
@@ -677,9 +697,21 @@ fn test_translation_lerp() {
     let t2 = Translation::new(20.0, 20.0, 20.0);
     let mid = t1.lerp_to(&t2, 0.5);
 
-    // lerp from zero gives half translation
-    // lerp_to gives midpoint between two translations
-    // Both should work without panic
+    // lerp from zero gives half the translation; lerp_to gives the
+    // midpoint. This test asserted nothing until the wasm32 lane ran
+    // (review round 2, R2.1).
+    let origin = GeometricState::zero();
+    for (got, want) in [
+        (origin.apply_translation(&half).as_vector(), [5.0, 5.0, 5.0]),
+        (
+            origin.apply_translation(&mid).as_vector(),
+            [10.0, 10.0, 10.0],
+        ),
+    ] {
+        for i in 0..3 {
+            assert!((got[i] - want[i]).abs() < 1e-10, "{got:?} vs {want:?}");
+        }
+    }
 }
 
 // ============================================================================
@@ -766,17 +798,22 @@ fn test_transform_inverse() {
 
 #[wasm_bindgen_test]
 fn test_transform_interpolation() {
-    use cliffy_wasm::{Rotor, Transform, Translation};
+    use cliffy_wasm::{GeometricState, Rotor, Transform, Translation};
     use std::f64::consts::PI;
 
     let rotor = Rotor::xy(PI);
     let trans = Translation::new(10.0, 0.0, 0.0);
     let transform = Transform::from_rotor_and_translation(&rotor, &trans);
 
-    // Interpolate halfway
+    // Interpolate halfway: the rotor half-way (a quarter turn about z) and
+    // the translation half-way, (5, 0, 0); applied rotate-then-translate.
+    // (Asserted nothing until the wasm32 lane ran — review round 2, R2.1.)
     let half = transform.interpolate(0.5);
-
-    // Should work without panic - exact values depend on interpolation method
+    let state = GeometricState::from_vector(1.0, 0.0, 0.0);
+    let vec = state.apply_transform(&half).as_vector();
+    assert!((vec[0] - 5.0).abs() < 1e-9, "{vec:?}");
+    assert!((vec[1] - 1.0).abs() < 1e-9, "{vec:?}");
+    assert!(vec[2].abs() < 1e-9, "{vec:?}");
 }
 
 // ============================================================================
@@ -794,9 +831,11 @@ fn test_version() {
 
 #[wasm_bindgen_test]
 fn test_init() {
-    use cliffy_wasm::init;
+    use cliffy_wasm::{init, version};
 
-    // Should not panic
+    // The assertion is the absence of a panic: `init` installs the panic
+    // hook once, and a second call is a no-op. `version` is reachable after.
     init();
-    init(); // Should be idempotent
+    init();
+    assert_eq!(version(), env!("CARGO_PKG_VERSION"));
 }

@@ -14,14 +14,18 @@ pub struct ConvergenceMetrics {
     pub convergence_time: Option<Duration>,
     /// Whether convergence was achieved
     pub converged: bool,
-    /// Maximum state divergence observed during simulation
+    /// Largest fraction of the emitted union that ANY replica lacked at
+    /// any check (0.0 = all replicas complete). Post WS-L this is a
+    /// missing-fraction with an exact meaning, not a distance to user 0.
     pub max_divergence: f64,
-    /// Final divergence value
+    /// Missing fraction at the final check
     pub final_divergence: f64,
     /// Number of convergence checks performed
     pub check_count: usize,
-    /// Number of times divergence increased
+    /// Number of times the missing fraction increased
     pub divergence_spikes: usize,
+    /// Sync rounds executed — the gossip cost of the convergence achieved
+    pub sync_rounds: usize,
 }
 
 impl ConvergenceMetrics {
@@ -59,6 +63,8 @@ pub struct ThroughputMetrics {
     pub total_messages: usize,
     /// Messages dropped due to packet loss
     pub dropped_messages: usize,
+    /// Observations shipped as anti-entropy deltas (payload, not headers)
+    pub delta_entries: usize,
     /// Operations per second (average)
     pub ops_per_second: f64,
     /// Messages per second (average)
@@ -89,6 +95,11 @@ impl ThroughputMetrics {
         if dropped {
             self.dropped_messages += 1;
         }
+    }
+
+    /// Record the payload size of a shipped anti-entropy delta
+    pub const fn record_bytes(&mut self, entries: usize) {
+        self.delta_entries += entries;
     }
 
     /// Calculate rates based on duration

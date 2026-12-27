@@ -6,6 +6,80 @@ All notable changes to Cliffy are documented here. Format follows
 
 ## [Unreleased]
 
+### Changed (WS-L — `cliffy-loadtest` salvation, "The Instrument That Was Never Run")
+
+- **The simulator is an `ObservationSet` client.** Until now it merged raw
+  GA3 values with `(a + b) / 2` under the doc comment "CRDT merge via
+  geometric mean" — the non-semilattice doctrine the Phase 1 salvage
+  executed, *reimplemented inline* in a crate that never imported the
+  deleted API and so was invisible to the reference-based deletion audit
+  (RABBIT_HOLE_2026-10-16: the third resurrection axis). Each replica now
+  holds the salvaged CRDT; merge is union; `converged` means every replica
+  holds exactly the union of all emitted observations (the value oracle),
+  with bit-identical projections. "Divergence" is now the missing fraction
+  of that union — a quantity with a meaning — not a distance to user 0.
+- **Sync ships anti-entropy deltas.** New `ObservationSet::delta_from` /
+  `merge_delta` in `cliffy-protocols` (proven equal to full merge;
+  up-to-date peers exchange nothing). The simulator version-gates pairs so
+  steady-state rounds are O(n²) integer compares — the pre-WS-L sync cloned
+  every replica's full set into every peer (cubic; `scale_1000` never
+  finished). Results move replica sets out of the simulation rather than
+  cloning them (a 10k-replica run holds one copy, not two).
+- **Scenarios are emit-then-converge.** `run_until_converged(timeout,
+  ops_per_user)` spends the emission budget up front and gossips to
+  quiescence — the shape a collaborative session actually has, and the only
+  shape where "converged" is a terminating claim. The old
+  `run_until_convergence` emitted forever while syncing and could never
+  converge under any loss.
+- **`cliffy-test` wired for real** (`SimulationResult::verify_replicas`):
+  per-replica invariants on end state in cliffy-test's own vocabulary —
+  the dependency was declared and never used.
+- **Real scale tests.** `tests/scale.rs`: `scale_100`, `scale_1000`,
+  `scale_10000` — `#[ignore]`d, named for their CI selectors, asserting
+  the oracle. CI's `|| true` / `continue-on-error` belts are gone;
+  `scripts/assert-scale-selectors.sh` fails the job if any selector
+  matches zero tests — and now asserts each tier's `--exact` selector
+  resolves to exactly ONE test, because a bare `scale_100` also matches
+  `scale_1000`/`scale_10000`/`scenario_scale_100_and_1000_converge` (the
+  first CI run of this job ground the 1000-user full mesh inside its
+  "100-user" step and was cancelled at the job timeout). The job runs on
+  PRs that touch the instrument (it was main/develop-only, so this PR's
+  own subject could merge with the job skipped — a green check that ran
+  nothing). **First measurements ever** (`--exact`, reference machine):
+  100 users ~0.06 s; 1,000 users (full mesh) ~2 s / 1 round; 2,000 users
+  (hierarchical gossip, fanout 10) 7 rounds / ~5 s / ~3.2 GB; **10,000
+  users 8 rounds / ~2.5 min / ~68 GB** (local only — see below). Full
+  mesh is infeasible at 10k (~2×10⁸ first-round delta entries) — reported,
+  not hidden.
+- **Memory at the founding number (a finding produced by the
+  instrument):** a replica's `ObservationSet` costs **~240–300 bytes per
+  held entry** (measured on the set alone: 243 B/entry at the simulator's
+  key distribution, 301 B/entry for one 4M-entry set), and the simulator's
+  synchronous round clones every set into a snapshot, so the process
+  approaches 2× the sets while a round runs. At 10,000 users × 2
+  observations (2×10⁸ entries) the process peaked at ~68 GB, which
+  OOM-kills a 7 GB CI runner. `scale_2000` is CI's ceiling; `scale_10000`
+  is the local measurement of the founding number. It is a first
+  quantitative argument for delta-retention and sparse (WS3) designs.
+- Dead dependencies dropped from `cliffy-loadtest`: `tokio` /
+  `tokio-test` (nothing was async; the README's async builder was
+  fiction), `amari-core` (made dead by this very change — the simulator
+  no longer holds GA3), and the pre-existing phantoms `cliffy-core` and
+  `instant` (the code uses `std::time::Instant`). README rewritten against the shipped API and made
+  falsifiable (`tests/readme_samples.rs` compiles and runs every sample);
+  its "License: MIT" corrected to Apache-2.0.
+
+### Fixed (0.4.0 record — `cliffy-loadtest`)
+
+- The 0.4.0 release touched `cliffy-loadtest` — seven files, +136/−71 —
+  without reaching its simulator's merge: at the `v0.4.0` tag,
+  `SimulatedUser::merge` still read `(a + b) * 0.5` under the doc comment
+  "CRDT merge via geometric mean" (`cliffy-loadtest/src/simulator.rs:116-120`
+  at that tag). The crate's version said 0.4.0, the salvage release, while
+  its merge predated the salvage. This is the first release in which the
+  crate's content matches its version's identity. The per-crate diff, not
+  the version number, is the record of what a release contains.
+
 ### Removed (breaking — Phase 2 WS0, the salvage reaches tsukoshi)
 
 - `cliffy-tsukoshi`: `GeometricCRDT`, `GeometricOperation`, `OperationType`,

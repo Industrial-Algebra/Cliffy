@@ -485,6 +485,34 @@ impl ObservationSet {
         self.observations.len() != before
     }
 
+    /// Anti-entropy delta: the observations in `self` whose keys `peer`
+    /// does not hold. This is what a gossip round actually ships — the
+    /// missing entries, not the whole state — so a peer that is already
+    /// up to date receives an empty delta at O(|self|) key lookups, never
+    /// a full-set clone.
+    #[must_use]
+    pub fn delta_from(&self, peer: &Self) -> Vec<Observation> {
+        self.observations
+            .iter()
+            .filter(|(key, _)| !peer.observations.contains_key(*key))
+            .map(|(_, obs)| obs.clone())
+            .collect()
+    }
+
+    /// Apply an anti-entropy delta (as produced by [`delta_from`](Self::delta_from)):
+    /// insert every entry whose key is absent. Returns whether anything
+    /// was absorbed. Union, keyed, idempotent — the same join as
+    /// [`merge`](Self::merge), in shipping form.
+    pub fn merge_delta(&mut self, delta: &[Observation]) -> bool {
+        let before = self.observations.len();
+        for observation in delta {
+            self.observations
+                .entry(observation.key())
+                .or_insert_with(|| observation.clone());
+        }
+        self.observations.len() != before
+    }
+
     /// Number of observations.
     #[must_use]
     pub fn len(&self) -> usize {

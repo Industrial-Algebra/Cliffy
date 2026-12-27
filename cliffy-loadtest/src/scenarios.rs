@@ -25,6 +25,12 @@ pub struct ScenarioConfig {
     pub timeout: Duration,
     /// Convergence threshold
     pub convergence_threshold: f64,
+    /// Total observations each user emits for the whole scenario. A
+    /// scenario is emit-then-converge: the budget is spent up front, then
+    /// the run syncs to quiescence (or until `timeout`). `None` = emit
+    /// for the whole run (the pre-WS-L behaviour, which can never
+    /// converge under loss — it chases a moving target).
+    pub ops_per_user: Option<usize>,
 }
 
 impl Default for ScenarioConfig {
@@ -38,6 +44,7 @@ impl Default for ScenarioConfig {
             latency: LatencyModel::wan(),
             timeout: Duration::from_secs(30),
             convergence_threshold: crate::DEFAULT_CONVERGENCE_THRESHOLD,
+            ops_per_user: Some(10),
         }
     }
 }
@@ -177,7 +184,10 @@ impl ScaleTestScenario {
             .with_latency(config.latency)
             .with_threshold(config.convergence_threshold);
 
-        sim.run_until_convergence(config.timeout)
+        match config.ops_per_user {
+            Some(budget) => sim.run_until_converged(config.timeout, budget),
+            None => sim.run_until_convergence(config.timeout),
+        }
     }
 
     /// Run the scenario and generate a report

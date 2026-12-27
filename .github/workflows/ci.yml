@@ -332,20 +332,27 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-
 
-      - name: Run scale tests
+      - name: Vacuity guard — every scale selector resolves to real tests
+        # RABBIT_HOLE_2026-10-16: these selectors matched ZERO tests for nine
+        # months (the crate had no #[ignore]d tests) and the job stayed green
+        # behind `|| true`. A selector that selects nothing is a failure.
+        run: bash scripts/assert-scale-selectors.sh
+
+      - name: Run scale tests (non-ignored, fast)
         run: cargo test -p cliffy-loadtest --release -- --nocapture
         env:
           RUST_LOG: info
 
-      - name: Run 100-user scenario
-        run: |
-          cargo test -p cliffy-loadtest --release scale_100 -- --nocapture --ignored || true
-        continue-on-error: true
+      - name: Run 100-user scenario (value oracle)
+        run: cargo test -p cliffy-loadtest --release scale_100 -- --nocapture --ignored
 
-      - name: Run 1000-user scenario
-        run: |
-          cargo test -p cliffy-loadtest --release scale_1000 -- --nocapture --ignored || true
-        continue-on-error: true
+      - name: Run 1000-user scenario (value oracle)
+        run: cargo test -p cliffy-loadtest --release scale_1000 -- --nocapture --ignored
+
+      - name: Run 10,000-user scenario — the founding number, executed
+        # O(n²) full mesh at the promised scale. Expensive by design; this is
+        # the first time the README's number has ever been run by anything.
+        run: cargo test -p cliffy-loadtest --release scale_10000 -- --nocapture --ignored
 
   create-cliffy-build:
     name: Build create-cliffy

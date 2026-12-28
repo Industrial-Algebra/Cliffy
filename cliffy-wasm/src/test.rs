@@ -143,7 +143,10 @@ impl GeometricError {
         self.inner.gradient.to_vec()
     }
 
-    /// Get the correction as [s, e1, e2, e3, e12, e13, e23, e123]
+    /// Get the correction as [s, e1, e2, e12, e3, e13, e23, e123]: the
+    /// point's own layout, the order `Manifold.project` takes and returns.
+    /// Added to the point, it gives the projection. (`e3` used to come in
+    /// the `e12` slot: review round 5, R5.7.)
     #[wasm_bindgen(getter)]
     #[must_use]
     pub fn correction(&self) -> Vec<f64> {

@@ -146,6 +146,23 @@ fn is_finite(point: &GA3) -> bool {
     (0..8).all(|i| point.get(i).is_finite())
 }
 
+/// Euclidean norm of finite coefficients, computed without under- or
+/// overflow: by the largest, then the others relative to it. `inf` only
+/// when the true norm overflows. The squares of the forbidden grades of a
+/// `1e-200` point underflowed to `0` — distance `0`, on the manifold —
+/// and those of a `1e200` point overflowed to `inf` (review round 5,
+/// R5.8).
+fn norm_of(parts: &[f64]) -> f64 {
+    let largest = parts
+        .iter()
+        .fold(0.0_f64, |farthest, c| farthest.max(c.abs()));
+    if largest == 0.0 {
+        return 0.0;
+    }
+    let squares: f64 = parts.iter().map(|c| (c / largest) * (c / largest)).sum();
+    largest * squares.sqrt()
+}
+
 /// The larger of two constraint distances; `NaN` when either is `NaN`
 ///
 /// `f64::max` ignores a `NaN` operand, which measured a point with a
@@ -196,7 +213,13 @@ impl ManifoldConstraint for MagnitudeConstraint {
         let mag = point.coefficient_norm();
         let factor = self.target / mag;
         if mag.is_finite() && factor.is_normal() {
-            return point * factor;
+            // A normal factor can still overflow the product: `MAX / 3`
+            // rounds up enough that `3 · (MAX / 3)` is `inf` (review round
+            // 5, R5.6). The candidate is checked, not the factor alone.
+            let candidate = point * factor;
+            if is_finite(&candidate) {
+                return candidate;
+            }
         }
         // Otherwise normalise the direction with bounded arithmetic, then
         // apply the target. The norm is `0` or `inf` — under- or overflow
@@ -285,16 +308,13 @@ impl ManifoldConstraint for PureVectorConstraint {
     }
 
     fn distance(&self, point: &GA3) -> f64 {
-        let s = point.get(0);
-        let b12 = point.get(3);
-        let b13 = point.get(5);
-        let b23 = point.get(6);
-        let tri = point.get(7);
-        tri.mul_add(
-            tri,
-            b23.mul_add(b23, b13.mul_add(b13, b12.mul_add(b12, s * s))),
-        )
-        .sqrt()
+        norm_of(&[
+            point.get(0),
+            point.get(3),
+            point.get(5),
+            point.get(6),
+            point.get(7),
+        ])
     }
 
     fn project(&self, point: &GA3) -> GA3 {
@@ -324,13 +344,13 @@ impl ManifoldConstraint for PureBivectorConstraint {
     }
 
     fn distance(&self, point: &GA3) -> f64 {
-        let s = point.get(0);
-        let v1 = point.get(1);
-        let v2 = point.get(2);
-        let v3 = point.get(4);
-        let tri = point.get(7);
-        tri.mul_add(tri, v3.mul_add(v3, v2.mul_add(v2, v1.mul_add(v1, s * s))))
-            .sqrt()
+        norm_of(&[
+            point.get(0),
+            point.get(1),
+            point.get(2),
+            point.get(4),
+            point.get(7),
+        ])
     }
 
     fn project(&self, point: &GA3) -> GA3 {
@@ -580,5 +600,140 @@ mod tests {
         if let TestResult::Fail(error) = result {
             assert!(error.distance > 0.0);
         }
+    }
+
+    // A normal scale factor is not enough: the product can still overflow.
+    // `MAX / 3` is normal, and rounds up enough that `3 · (MAX / 3)` is
+    // `inf`; the projection of `3 e1` onto magnitude `MAX` was `inf e1`,
+    // off the manifold, where the answer `MAX e1` is exactly
+    // representable. (Review round 5, R5.6: round 4 checked the factor,
+    // not the product.) Finite targets from `MAX` down, with factors both
+    // sides of `1`, land on the manifold.
+    #[test]
+    fn a_normal_factor_cannot_overflow_the_projection() {
+        let constraint = MagnitudeConstraint::new(f64::MAX);
+        let projected = constraint.project(&vector(0.0, 3.0, 0.0));
+        assert_eq!(coefficients(&projected)[2], f64::MAX);
+        assert!(is_finite(&projected), "{projected:?}");
+
+        let points = [
+            vector(3.0, 0.0, 0.0),
+            vector(1.0, 2.0, 3.0),
+            vector(0.5, 0.0, 0.0),
+            vector(7.0, 0.0, 0.0),
+            vector(1e-300, 2e-300, 0.0),
+            vector(1e300, 0.0, 0.0),
+        ];
+        for target in [f64::MAX, 5e307, 1e308, 1.0, 1e-10, 1e-300] {
+            let constraint = MagnitudeConstraint::new(target);
+            for point in &points {
+                let projected = constraint.project(point);
+                assert!(is_finite(&projected), "target {target:e}: {projected:?}");
+                // On the manifold, relative to the target and in arithmetic
+                // that cannot overflow: a multi-coefficient point at
+                // magnitude `MAX` has a true norm a hair above `MAX` (the
+                // factor is rounded up half an ulp), which is as close as
+                // binary64 gets — and its naive norm is `inf`.
+                assert!(is_finite(&projected), "target {target:e}: {projected:?}");
+                let over_target: f64 = coefficients(&projected)
+                    .iter()
+                    .map(|c| (c / target) * (c / target))
+                    .sum();
+                assert!(
+                    (over_target.sqrt() - 1.0).abs() <= 8.0 * f64::EPSILON,
+                    "target {target:e}, {point:?}: {} over the target",
+                    over_target.sqrt()
+                );
+                // The direction is kept: each coefficient over the largest,
+                // before and after. (Not the scale factor: for `MAX` it is
+                // exactly the product that overflows.)
+                let (before, after) = (coefficients(point), coefficients(&projected));
+                let largest = |c: &[f64; 8]| c.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+                let (top_before, top_after) = (largest(&before), largest(&after));
+                for slot in 0..8 {
+                    if before[slot].abs() >= top_before * 1e-3 {
+                        let (was, is) = (before[slot] / top_before, after[slot] / top_after);
+                        assert!(
+                            (is - was).abs() <= 8.0 * f64::EPSILON,
+                            "target {target:e}, slot {slot}: {was:e} -> {is:e}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    // The correction is in the layout of the point it corrects: the eight
+    // coefficients in GA3 basis order, `[s, e1, e2, e12, e3, e13, e23,
+    // e123]`, the order `project` takes and returns. It was stored with
+    // `e3` before the bivectors — `[s, e1, e2, e3, e12, …]` — and read
+    // back as basis order, so `2 e3`'s correction of `-e3` came out in the
+    // `e12` slot. Round 4 made the wasm `verify` return this error, and
+    // so shipped the wrong blade to JavaScript. (Review round 5, R5.7.)
+    #[test]
+    fn the_correction_is_in_the_layout_of_the_point() {
+        let zero = GA3::zero();
+        for (manifold, point, correction) in [
+            (unit_sphere(), vector(0.0, 0.0, 2.0), vector(0.0, 0.0, -1.0)),
+            (
+                Manifold::new("v").with_constraint(PureVectorConstraint),
+                GA3::scalar(2.0),
+                GA3::scalar(-2.0),
+            ),
+            (
+                Manifold::new("v").with_constraint(PureVectorConstraint),
+                bivector(2.0, 0.0, 0.0),
+                bivector(-2.0, 0.0, 0.0),
+            ),
+            (
+                Manifold::new("b").with_constraint(PureBivectorConstraint),
+                vector(2.0, 0.0, 0.0),
+                vector(-2.0, 0.0, 0.0),
+            ),
+        ] {
+            let TestResult::Fail(error) = manifold.verify(&point) else {
+                panic!("off the manifold verified as pass");
+            };
+            assert_eq!(error.correction, coefficients(&correction), "{point:?}");
+            assert_eq!(error.correction_as_ga3(), correction);
+            // What the doc of the field promises.
+            let corrected = &point + &error.correction_as_ga3();
+            assert_eq!(corrected, manifold.project(&point));
+            assert!(manifold.contains(&corrected));
+        }
+        assert_eq!(zero, GA3::zero());
+    }
+
+    // A forbidden grade is measured, however small or large: the excluded
+    // coefficients' norm underflowed for `1e-200` — distance `0`, on the
+    // manifold, `Pass`, an unchanged "projection" — and overflowed to
+    // `inf` for `1e200`. The projection's stopping rule goes by the
+    // distance, so a tolerance the distance could not reach stopped it at
+    // once. (Review round 5, R5.8.) The norm is that of what the
+    // projection removes, by the range-safe `coefficient_norm`.
+    #[test]
+    fn a_forbidden_grade_is_measured_however_small_or_large() {
+        let tiny = GA3::scalar(1e-200);
+        let zero_scalar = GA3::zero();
+        for name in ["v", "b"] {
+            let mut manifold = Manifold::new(name).with_tolerance(1e-210);
+            if name == "v" {
+                manifold = manifold.with_constraint(PureVectorConstraint);
+            } else {
+                manifold = manifold.with_constraint(PureBivectorConstraint);
+            }
+            assert_eq!(manifold.distance(&tiny), 1e-200, "{name}");
+            assert!(!manifold.contains(&tiny), "{name}");
+            assert!(manifold.verify(&tiny).is_fail(), "{name}");
+            assert_eq!(manifold.project(&tiny), zero_scalar, "{name}");
+        }
+        let bivector_only = Manifold::new("b").with_constraint(PureBivectorConstraint);
+        let large = vector(1e200, 1e200, 0.0);
+        let distance = bivector_only.distance(&large);
+        assert!(
+            (distance - 1e200 * std::f64::consts::SQRT_2).abs() <= 1e200,
+            "{distance:e}"
+        );
+        assert_eq!(bivector_only.project(&large), GA3::zero());
     }
 }

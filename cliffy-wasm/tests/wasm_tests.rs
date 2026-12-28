@@ -929,3 +929,91 @@ fn test_manifold_non_finite_coefficient_and_exact_magnitude_projection() {
         vec![0.0, 1e-8, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
     );
 }
+
+// Manifold Tests (review round 5, R5.6–R5.8, R5.15)
+// ============================================================================
+
+// Through the published surface, as the reviewer's `surface.mjs`,
+// `more.mjs` and `near.mjs` did. Round 4 made this `Manifold` the Rust
+// one, and so forwarded three defects to JavaScript and moved verdicts
+// near the tolerance; these pin what the shared implementation gives.
+#[wasm_bindgen_test]
+fn test_manifold_correction_layout_forbidden_grades_and_overflow() {
+    use cliffy_wasm::{unit_sphere, Manifold};
+
+    // R5.7: the correction is in the layout of the point it corrects, and
+    // adding it to the point gives the projection.
+    let sphere = unit_sphere();
+    let e3 = [0.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0];
+    let error = sphere.verify(&e3).error().expect("off the sphere");
+    assert_eq!(error.gradient(), vec![0.0, 0.0, -1.0]);
+    assert_eq!(
+        error.correction(),
+        vec![0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0]
+    );
+    let corrected: Vec<f64> = e3
+        .iter()
+        .zip(error.correction())
+        .map(|(point, correction)| point + correction)
+        .collect();
+    assert_eq!(corrected, sphere.project(&e3));
+    assert!(sphere.contains(&corrected), "corrected member");
+    let e12 = [0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0];
+    assert_eq!(
+        sphere.verify(&e12).error().unwrap().correction(),
+        vec![0.0, 0.0, 0.0, -2.0, 0.0, 0.0, 0.0, 0.0]
+    );
+
+    // R5.6: a normal factor whose product overflows takes the bounded path.
+    let largest = Manifold::new("m").with_magnitude(f64::MAX);
+    assert_eq!(
+        largest.project(&[0.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])[1],
+        f64::MAX
+    );
+    assert!(largest.contains(&[0.0, f64::MAX, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]));
+
+    // R5.8: a forbidden grade a billion tolerances away is not on the
+    // manifold. (Distance was `0`: Pass, and the projection unchanged.)
+    let tiny = [1e-200, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    for manifold in [
+        Manifold::new("v").with_pure_vector(),
+        Manifold::new("b").with_pure_bivector(),
+    ] {
+        let manifold = manifold.with_tolerance(1e-210);
+        assert_eq!(manifold.distance(&tiny), 1e-200);
+        assert!(!manifold.contains(&tiny));
+        assert!(!manifold.verify(&tiny).is_pass(), "verified as pass");
+        assert_eq!(manifold.project(&tiny), vec![0.0; 8]);
+    }
+
+    // R5.15: what the shared implementation gives at the default
+    // tolerance. Two residuals each under it, together over it, project
+    // to zero (the old component-wise rule left both); and a witness
+    // a rounding away from the bound, which the old squared-sum distance
+    // measured as exactly `1e-10` and failed (the round-5 distance, one
+    // ulp lower again: the forbidden grades' norm is range-safe now).
+    let vectors = Manifold::new("v").with_pure_vector();
+    let combined = [8e-11, 1.0, 0.0, 8e-11, 0.0, 0.0, 0.0, 0.0];
+    assert_eq!(
+        vectors.distance(&combined),
+        0.000_000_000_113_137_084_989_847_6
+    );
+    assert!(!vectors.contains(&combined));
+    assert_eq!(
+        vectors.project(&combined),
+        vec![0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    );
+    let boundary = [
+        2.999_700_029_997_000_3e-14,
+        0.0,
+        0.0,
+        9.999_999_550_089_976e-11,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+    ];
+    assert_eq!(vectors.distance(&boundary), 9.999_999_999_999_998e-11);
+    assert!(vectors.contains(&boundary));
+    assert!(vectors.verify(&boundary).is_pass());
+}

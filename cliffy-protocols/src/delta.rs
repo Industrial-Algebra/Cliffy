@@ -758,7 +758,8 @@ mod tests {
             (1e-11, 1e-20, Compressed),
             (1e-11, 1e-30, Compressed),
             (1e-9, 1e300, Additive),
-            // 107 ulp off — the loosest accepted case; within tolerance.
+            // 107 ulp off — an accepted case, not a bound on ulps; within
+            // tolerance (review round 5, R5.14, on "the loosest").
             (1e300, 1.0, Compressed),
             // The factor exp(T) is not a normal f64.
             (1e300, 1e-26, Refused),
@@ -1300,10 +1301,12 @@ mod tests {
     }
 
     // The anchors of `FIDELITY_TOLERANCE`, as measured: an encoding that
-    // lands exactly at the bound is accepted, one ulp more is refused, and
-    // `1e300 -> 1` — 107 ulps of `1.0`, `2.4e-14` relative — is the
-    // loosest case at an ordinary scale. (Review round 4, R4.11: the
-    // nearest rejection was stated as `1.6e-5`.)
+    // lands exactly at the bound is accepted, one ulp more is refused;
+    // `1e300 -> 1` lands 107 ulps of `1.0` away, `2.4e-14` relative, and
+    // `1e300 -> 1e-5` 422 ulps of `1e-5`, `7.1e-14` — examples from this
+    // probe set, not a bound in ulps. (Review round 4, R4.11: the nearest
+    // rejection was stated as `1.6e-5`; round 5, R5.14: 107 was called
+    // "the loosest case" — in two comments here and in the documents.)
     #[test]
     fn fidelity_anchors_are_as_stated() {
         let build = |from: f64, to: f64| {
@@ -1335,6 +1338,18 @@ mod tests {
         let mut state = GA3::scalar(1e300);
         apply_delta(&mut state, &wide).expect("applicable");
         assert_eq!(state.scalar_part().to_bits() - 1.0_f64.to_bits(), 107);
+        let probe = StateDelta::between(
+            &GA3::scalar(1e300),
+            &GA3::scalar(1e-5),
+            VectorClock::new(),
+            VectorClock::new(),
+            Uuid::nil(),
+        )
+        .expect("representable");
+        let mut state = GA3::scalar(1e300);
+        apply_delta(&mut state, &probe).expect("applicable");
+        assert_eq!(probe.encoding, DeltaEncoding::Compressed);
+        assert_eq!(state.scalar_part().to_bits() - 1e-5_f64.to_bits(), 422);
     }
 
     // A delta built by `between` never fails on the state it was computed

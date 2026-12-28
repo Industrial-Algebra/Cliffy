@@ -298,35 +298,32 @@ mod tests {
         f64::from_bits((*state >> 12) | (0x3ff0_0000_0000_0000)) - 1.5
     }
 
-    // The bound holds away from the structured cases: 200 random
-    // observations drawn at each magnitude `2^k`, `k = -300..=300`, each
-    // coefficient uniform in `[-0.5, 0.5) · 2^k`, both hemispheres, as
-    // rotations. Below about `2^-40` they are degenerate — under
-    // `NORMALIZATION_FLOOR`, `None` from the conversion and the consensus
-    // alike — and skipped, explicitly, with the number actually compared
-    // asserted. (Review round 3, R3.7; round 4, R4.5 and R4.9.)
-    #[test]
-    fn typed_rotor_sweep_stays_within_the_bound() {
+    /// One measurement of the typed conversion against the consensus:
+    /// `draws` random observations at each magnitude `2^k`, `k = -300..=300`,
+    /// each coefficient uniform in `[-0.5 + shift, 0.5 + shift) · 2^k`; the
+    /// worst rotation distance and the counts.
+    struct Sweep {
+        compared: usize,
+        degenerate: usize,
+        worst: f64,
+    }
+
+    fn sweep(draws: usize, shift: f64) -> Sweep {
         let mut state = 0x9E37_79B9_7F4A_7C15;
-        let (mut worst, mut compared, mut degenerate) = (0.0_f64, 0usize, 0usize);
-        // The draw is uniform in `[-0.5, 0.5)` — asserted, not assumed:
-        // the top bit of a 53-bit shift used to land in the exponent and
-        // put half the draws in `[0.5, 2.5)` (review round 4, R4.9).
-        let (mut least, mut most) = (f64::INFINITY, f64::NEG_INFINITY);
+        let mut result = Sweep {
+            compared: 0,
+            degenerate: 0,
+            worst: 0.0,
+        };
         for k in -300..=300 {
             let magnitude = 2f64.powi(k);
-            for _ in 0..200 {
-                let mut draw = || {
-                    let u = uniform(&mut state);
-                    least = least.min(u);
-                    most = most.max(u);
-                    u
-                };
+            for _ in 0..draws {
+                let mut draw = || (uniform(&mut state) + shift) * magnitude;
                 let q = RotorObservation {
-                    w: draw() * magnitude,
-                    x: draw() * magnitude,
-                    y: draw() * magnitude,
-                    z: draw() * magnitude,
+                    w: draw(),
+                    x: draw(),
+                    y: draw(),
+                    z: draw(),
                 };
                 let mut set = ObservationSet::new();
                 set.insert(Observation::new_rotor(Uuid::nil(), 0, q));
@@ -337,19 +334,40 @@ mod tests {
                         "the consensus agrees that {q:?} is degenerate"
                     );
                     assert!(q.to_amari_rotor().is_none(), "{q:?} is degenerate");
-                    degenerate += 1;
+                    result.degenerate += 1;
                     continue;
                 }
                 let typed = from_amari_rotor(&q.to_amari_rotor().expect("a rotation"));
                 let consensus = consensus.expect("a rotation");
-                worst = worst.max(typed.rotation_distance(consensus));
-                compared += 1;
+                result.worst = result.worst.max(typed.rotation_distance(consensus));
+                result.compared += 1;
             }
         }
-        println!(
-            "sweep: {compared} compared, {degenerate} degenerate, worst {:.2} eps, draws in [{least:e}, {most:e}]",
-            worst / f64::EPSILON
-        );
+        result
+    }
+
+    // The bound holds away from the structured cases: 200 random
+    // observations drawn at each magnitude `2^k`, `k = -300..=300`, each
+    // coefficient uniform in `[-0.5, 0.5) · 2^k`, both hemispheres, as
+    // rotations. Below about `2^-40` they are degenerate — under
+    // `NORMALIZATION_FLOOR`, `None` from the conversion and the consensus
+    // alike — and skipped, explicitly, with the number actually compared
+    // asserted. (Review round 3, R3.7; round 4, R4.5 and R4.9.)
+    //
+    // The draw is uniform in `[-0.5, 0.5)` — asserted, not assumed. The
+    // round-4 sampler OR-ed 53 bits into the exponent field, which put the
+    // top bit of the draw in the exponent: its values lay in `[-1, 0.5)`
+    // before the shift, with none in `[0.5, 2.5)` (review round 5, R5.17:
+    // this comment said the opposite).
+    #[test]
+    fn typed_rotor_sweep_stays_within_the_bound() {
+        let mut state = 0x9E37_79B9_7F4A_7C15;
+        let (mut least, mut most) = (f64::INFINITY, f64::NEG_INFINITY);
+        for _ in 0..10_000 {
+            let u = uniform(&mut state);
+            least = least.min(u);
+            most = most.max(u);
+        }
         assert!(
             (-0.5..0.5).contains(&least) && (-0.5..0.5).contains(&most),
             "draws in [{least:e}, {most:e}]"
@@ -358,12 +376,53 @@ mod tests {
             least < -0.49 && most > 0.49,
             "the draw covers the interval: [{least:e}, {most:e}]"
         );
+
+        let Sweep {
+            compared,
+            degenerate,
+            worst,
+        } = sweep(200, 0.0);
+        println!(
+            "sweep: {compared} compared, {degenerate} degenerate, worst {:.2} eps",
+            worst / f64::EPSILON
+        );
         assert!(compared >= 50_000, "{compared} observations compared");
         assert!(
             worst <= RotorObservation::TYPED_ROTOR_TOLERANCE,
             "worst deviation {worst:e} = {:.2} eps",
             worst / f64::EPSILON
         );
+    }
+
+    // The measurements `RotorObservation::TYPED_ROTOR_TOLERANCE`'s doc
+    // cites — the sweep above, with seventeen times the draws and with its
+    // interval shifted — so that they are one command in the tree and not
+    // a reviewer's scratch file (review round 5, Q8). Ignored by default:
+    // ten minutes in the test profile, eighty seconds with `--release`. Each is asserted against the bound, and printed:
+    //
+    //     cargo test --release -p cliffy-protocols --lib typed_rotor_sweep_measurements -- --ignored --nocapture
+    //
+    // The printed worsts are measurements, not pins: they depend on the
+    // platform's `atan2`, `sin` and `cos` by an ulp.
+    #[test]
+    #[ignore = "a measurement, ten minutes (eighty seconds with --release); see the doc of TYPED_ROTOR_TOLERANCE"]
+    fn typed_rotor_sweep_measurements() {
+        for (draws, shift) in [(200, 0.0), (3_400, 0.0), (3_400, 0.75), (3_400, -0.25)] {
+            let Sweep {
+                compared,
+                worst,
+                degenerate,
+            } = sweep(draws, shift);
+            println!(
+                "draws={draws} shift={shift} compared={compared} degenerate={degenerate} worst {:.4} eps",
+                worst / f64::EPSILON
+            );
+            assert!(
+                worst <= RotorObservation::TYPED_ROTOR_TOLERANCE,
+                "draws={draws} shift={shift}: worst deviation {worst:e} = {:.4} eps",
+                worst / f64::EPSILON
+            );
+        }
     }
 
     use amari_core::Vector;

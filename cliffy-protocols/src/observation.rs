@@ -113,9 +113,13 @@ impl RotorObservation {
     pub const NORMALIZATION_FLOOR: f64 = 1e-12;
 
     /// How far apart two unit quaternions are **as rotations**: the
-    /// largest coefficient-wise distance from `self` to whichever of
-    /// `other` and `-other` is the closer — a quaternion and its negative
-    /// are the same rotation. This is the measure
+    /// smaller, over `other` and `-other`, of the largest coefficient-wise
+    /// distance from `self` — a quaternion and its negative are the same
+    /// rotation. The smaller of the two by its own value, not the
+    /// representative a positive dot product favours: that one is the
+    /// nearest in the Euclidean norm, which is not always the nearest
+    /// coefficient by coefficient (review round 5, R5.5: `min` was chosen
+    /// by the dot product). This is the measure
     /// [`Self::TYPED_ROTOR_TOLERANCE`] is stated in, and the only one
     /// under which a bound on [`Self::to_amari_rotor`] can hold: near the
     /// hemisphere boundary the consensus rounds a tiny scalar to zero and
@@ -124,30 +128,37 @@ impl RotorObservation {
     /// `(1e-16, -1, 0, 0)` measured `2.0` — `9e15` ε — as representatives).
     #[must_use]
     pub fn rotation_distance(self, other: Self) -> f64 {
-        let dot = self.w * other.w + self.x * other.x + self.y * other.y + self.z * other.z;
-        let sign = if dot < 0.0 { -1.0 } else { 1.0 };
-        [
-            self.w - sign * other.w,
-            self.x - sign * other.x,
-            self.y - sign * other.y,
-            self.z - sign * other.z,
-        ]
-        .iter()
-        .fold(0.0, |farthest: f64, &d| farthest.max(d.abs()))
+        let farthest = |sign: f64| {
+            [
+                self.w - sign * other.w,
+                self.x - sign * other.x,
+                self.y - sign * other.y,
+                self.z - sign * other.z,
+            ]
+            .iter()
+            .fold(0.0, |farthest: f64, &d| farthest.max(d.abs()))
+        };
+        farthest(1.0).min(farthest(-1.0))
     }
 
     /// How far, as rotations ([`Self::rotation_distance`]),
     /// [`Self::to_amari_rotor`]'s image may sit from the unit quaternion
     /// the consensus returns.
     ///
-    /// An empirical bound, not a proof from counting operations. Measured,
-    /// as rotations, at the commit that fixed review round 4: `2.34` ε
-    /// over the 67,905 observations the sweep in `projection.rs` compares
-    /// — 200 random ones drawn at each magnitude `2^k`, `k = -300..=300`,
-    /// each coefficient uniform in `[-0.5, 0.5) · 2^k`, those degenerate
-    /// under the floor skipped; `2.56` ε over 1,154,377 with seventeen
-    /// times the draws; `2.50` ε and `2.63` ε over the same with the
-    /// interval shifted to `[0.25, 1.25)` and to `[-0.75, 0.25)`. Between
+    /// An empirical bound, not a proof from counting operations. Measured
+    /// by [`rotation_distance`](Self::rotation_distance) as it is — the
+    /// smaller of the two representatives' distances, review round 5,
+    /// R5.5; the round-4 distance chose by the dot product, and gave the
+    /// same four numbers on these sweeps: `2.34` ε over the 67,905
+    /// observations the sweep in `projection.rs` compares — 200 random
+    /// ones drawn at each magnitude `2^k`, `k = -300..=300`, each
+    /// coefficient uniform in `[-0.5, 0.5) · 2^k`, those degenerate under
+    /// the floor skipped; `2.56` ε over 1,154,377 with seventeen times the
+    /// draws; `2.50` ε over 1,159,206 and `2.63` ε over 1,155,336 with the
+    /// interval shifted to `[0.25, 1.25)` and to `[-0.75, 0.25)`. All four
+    /// are one command in the tree: `cargo test -p cliffy-protocols --lib
+    /// typed_rotor_sweep_measurements -- --ignored --nocapture`, with `--release`
+    /// for eighty seconds against ten minutes. Between
     /// *representatives* there is no bound: at the hemisphere boundary the
     /// same rotation comes back with every sign flipped — `2.0` absolute
     /// for `(1e-16, -1, 0, 0)`, `0.28` ε as a rotation. Not tightened to
@@ -826,6 +837,78 @@ mod tests {
         // identity is the identity, not "axis-less".
         assert!(q(0.5, 0.0, 0.0, 0.0).to_amari_rotor().is_some());
         assert!(q(2.0, 0.0, 0.0, 0.0).to_amari_rotor().is_some());
+    }
+
+    // A quaternion and its negative are the same rotation, so the distance
+    // between two rotations is the smaller of the distances to either
+    // representative: `min(maxᵢ |pᵢ − qᵢ|, maxᵢ |pᵢ + qᵢ|)`. It is not the
+    // distance to the representative the dot product favours: that one is
+    // the nearest in the Euclidean norm, which is not always the nearest
+    // coefficient by coefficient. (Review round 5, R5.5: an orthogonal
+    // pair measured `0.908` against one representative and `1.316` against
+    // the other; two ordinary directions, `1.092` where `0.892` is right.
+    // The sweep could not see it: it compares near-equal rotations.)
+    #[test]
+    fn rotation_distance_does_not_depend_on_the_representative() {
+        let make = |w: f64, x: f64, y: f64, z: f64| RotorObservation { w, x, y, z };
+        let opposite = |of: RotorObservation| make(-of.w, -of.x, -of.y, -of.z);
+
+        let half = make(0.5, 0.5, 0.5, 0.5);
+        let orthogonal = make(1.0, -0.5, -0.5, 0.0).as_unit().unwrap();
+        assert_eq!(
+            half.dot(&orthogonal),
+            0.0,
+            "the tie the dot product cannot break"
+        );
+        assert_eq!(half.rotation_distance(orthogonal), 0.908_248_290_463_863_1);
+        assert_eq!(
+            half.rotation_distance(opposite(orthogonal)),
+            0.908_248_290_463_863_1
+        );
+
+        let long = make(12.0, 5.0, 0.0, 0.0).as_unit().unwrap();
+        let mixed = make(1.0, -3.0, 5.0, 0.0).as_unit().unwrap();
+        assert_eq!(long.dot(&mixed), -0.039_007_119_449_008_476);
+        assert_eq!(long.rotation_distance(mixed), 0.891_707_937_452_494_5);
+        assert_eq!(mixed.rotation_distance(long), 0.891_707_937_452_494_5);
+
+        // Far apart as well as near: every sign, on either side, and
+        // either order. And bounded: `|p − q|² + |p + q|² = 4` for unit
+        // `p` and `q`, so the smaller Euclidean distance is at most
+        // `√2`, and no coefficient distance exceeds it.
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut draw = || {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            f64::from_bits((state >> 12) | (0x3ff0_0000_0000_0000)) - 1.5
+        };
+        let signs = [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)];
+        let mut pairs = 0;
+        while pairs < 2_000 {
+            let (one, other) = (
+                make(draw(), draw(), draw(), draw()).as_unit(),
+                make(draw(), draw(), draw(), draw()).as_unit(),
+            );
+            let (Some(first), Some(second)) = (one, other) else {
+                continue;
+            };
+            pairs += 1;
+            let distance = first.rotation_distance(second);
+            assert_eq!(
+                second.rotation_distance(first),
+                distance,
+                "{first:?} {second:?}"
+            );
+            for (sign_first, sign_second) in signs {
+                let (one, other) = (first.scaled_by(sign_first), second.scaled_by(sign_second));
+                assert_eq!(one.rotation_distance(other), distance, "{one:?} {other:?}");
+            }
+            assert!(
+                distance <= std::f64::consts::SQRT_2,
+                "{first:?} {second:?}: {distance}"
+            );
+        }
     }
 
     #[test]

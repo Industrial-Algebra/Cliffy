@@ -199,10 +199,14 @@ mod tests {
     // The typed rotor is the exponential image of the observation's angle
     // and axis — amari 0.25 has no component-wise rotor constructor — so it
     // reproduces the consensus of the same single observation to within
-    // `TYPED_ROTOR_TOLERANCE`, never bit for bit. Both are canonical, so
-    // they compare directly. (Review round 3, R3.7: the bound used to be
-    // "one ulp"; `(1, 2, 3, 1)` is five ulps off. R3.6: `(1, 5e-13, 0, 0)`
-    // came back the identity.)
+    // `TYPED_ROTOR_TOLERANCE`, never bit for bit — as rotations, on the
+    // raw output: its sign is not promised, and at the hemisphere boundary
+    // the two representatives can differ by every sign. (Review round 3,
+    // R3.7: the bound used to be "one ulp"; `(1, 2, 3, 1)` is five ulps
+    // off. R3.6: `(1, 5e-13, 0, 0)` came back the identity. Round 4, R4.5
+    // and R4.8: compared as canonical representatives, `(1e-16, -1, 0, 0)`
+    // was `2.0` off; the test used to canonicalize the output before
+    // looking at it, so could not see what it promised.)
     #[test]
     fn typed_rotor_reproduces_the_consensus_within_the_bound() {
         let cases = [
@@ -224,25 +228,34 @@ mod tests {
             (0.0, -1.0, -1.0, 0.0),
             (1.0, 5e-13, 0.0, 0.0),
             (1.0, 0.0, 0.0, -5e-13),
+            // Round 4, R4.5: at the hemisphere boundary. The eigensolver
+            // rounds a scalar this small to zero, and its hemisphere rule
+            // then picks the other representative; a zero axis sum breaks
+            // no tie. Same rotation, sign apart.
+            (1e-16, -1.0, 0.0, 0.0),
+            (-1e-16, 1.0, 0.0, 0.0),
+            (0.0, 1.0, -1.0, 0.0),
+            (0.0, -1.0, 1.0, 0.0),
+            (0.0, 1.0, -2.0, 1.0),
+            (0.0, 1.0, 1.0, -2.0),
+            // Round 4, R4.8: exact half-turns, whose typed scalar is the
+            // roundoff of `cos(π/2)` and may be negative.
+            (0.0, 1.0, 1.0, 1.0),
+            (0.0, 1.0, 1.0, 4.0),
+            (0.0, 1.0, 2.0, 3.0),
         ];
         for (w, x, y, z) in cases {
             let q = RotorObservation { w, x, y, z };
-            let typed = from_amari_rotor(&q.to_amari_rotor().expect("a rotation")).canonical();
+            let typed = from_amari_rotor(&q.to_amari_rotor().expect("a rotation"));
             let mut set = ObservationSet::new();
             set.insert(Observation::new_rotor(Uuid::nil(), 0, q));
-            let consensus = rotor_consensus(&set).expect("a rotation").canonical();
-            for (name, t, c) in [
-                ("w", typed.w, consensus.w),
-                ("x", typed.x, consensus.x),
-                ("y", typed.y, consensus.y),
-                ("z", typed.z, consensus.z),
-            ] {
-                assert!(
-                    (t - c).abs() <= RotorObservation::TYPED_ROTOR_TOLERANCE,
-                    "({w:?}, {x:?}, {y:?}, {z:?}).{name}: typed {t:?}, consensus {c:?}, {} eps",
-                    (t - c).abs() / f64::EPSILON
-                );
-            }
+            let consensus = rotor_consensus(&set).expect("a rotation");
+            let distance = typed.rotation_distance(consensus);
+            assert!(
+                distance <= RotorObservation::TYPED_ROTOR_TOLERANCE,
+                "({w:?}, {x:?}, {y:?}, {z:?}): typed {typed:?}, consensus {consensus:?}, {} eps",
+                distance / f64::EPSILON
+            );
         }
     }
 
@@ -273,33 +286,47 @@ mod tests {
         }
     }
 
-    /// Uniform in `[-0.5, 0.5)`, from a fixed seed.
-    #[allow(clippy::cast_precision_loss)] // 53 significant bits retained
+    /// Uniform in `[-0.5, 0.5)`, from a fixed seed: 52 bits of the state
+    /// as the fraction of a number in `[1, 2)`. (It was 53 bits OR-ed into
+    /// the exponent field, which put the top bit of the draw in the
+    /// exponent and half the draws outside the interval — review round 4,
+    /// R4.9. The sweep asserts the range now.)
     fn uniform(state: &mut u64) -> f64 {
         *state = state
             .wrapping_mul(6_364_136_223_846_793_005)
             .wrapping_add(1_442_695_040_888_963_407);
-        f64::from_bits((*state >> 11) | (0x3feu64 << 52)) - 1.5
+        f64::from_bits((*state >> 12) | (0x3ff0_0000_0000_0000)) - 1.5
     }
 
     // The bound holds away from the structured cases: 200 random
-    // observations drawn at each magnitude `2^k`, `k = -300..=300`, both
-    // hemispheres. Below about `2^-40` they are degenerate — under
+    // observations drawn at each magnitude `2^k`, `k = -300..=300`, each
+    // coefficient uniform in `[-0.5, 0.5) · 2^k`, both hemispheres, as
+    // rotations. Below about `2^-40` they are degenerate — under
     // `NORMALIZATION_FLOOR`, `None` from the conversion and the consensus
     // alike — and skipped, explicitly, with the number actually compared
-    // asserted. (Review round 3, R3.7.)
+    // asserted. (Review round 3, R3.7; round 4, R4.5 and R4.9.)
     #[test]
     fn typed_rotor_sweep_stays_within_the_bound() {
         let mut state = 0x9E37_79B9_7F4A_7C15;
-        let (mut worst, mut compared, mut degenerate) = (0.0, 0usize, 0usize);
+        let (mut worst, mut compared, mut degenerate) = (0.0_f64, 0usize, 0usize);
+        // The draw is uniform in `[-0.5, 0.5)` — asserted, not assumed:
+        // the top bit of a 53-bit shift used to land in the exponent and
+        // put half the draws in `[0.5, 2.5)` (review round 4, R4.9).
+        let (mut least, mut most) = (f64::INFINITY, f64::NEG_INFINITY);
         for k in -300..=300 {
             let magnitude = 2f64.powi(k);
             for _ in 0..200 {
+                let mut draw = || {
+                    let u = uniform(&mut state);
+                    least = least.min(u);
+                    most = most.max(u);
+                    u
+                };
                 let q = RotorObservation {
-                    w: uniform(&mut state) * magnitude,
-                    x: uniform(&mut state) * magnitude,
-                    y: uniform(&mut state) * magnitude,
-                    z: uniform(&mut state) * magnitude,
+                    w: draw() * magnitude,
+                    x: draw() * magnitude,
+                    y: draw() * magnitude,
+                    z: draw() * magnitude,
                 };
                 let mut set = ObservationSet::new();
                 set.insert(Observation::new_rotor(Uuid::nil(), 0, q));
@@ -313,22 +340,23 @@ mod tests {
                     degenerate += 1;
                     continue;
                 }
-                let typed = from_amari_rotor(&q.to_amari_rotor().expect("a rotation")).canonical();
-                let consensus = consensus.expect("a rotation").canonical();
-                worst = [
-                    typed.w - consensus.w,
-                    typed.x - consensus.x,
-                    typed.y - consensus.y,
-                    typed.z - consensus.z,
-                ]
-                .iter()
-                .fold(worst, |m: f64, &d| m.max(d.abs()));
+                let typed = from_amari_rotor(&q.to_amari_rotor().expect("a rotation"));
+                let consensus = consensus.expect("a rotation");
+                worst = worst.max(typed.rotation_distance(consensus));
                 compared += 1;
             }
         }
         println!(
-            "sweep: {compared} compared, {degenerate} degenerate, worst {:.2} eps",
+            "sweep: {compared} compared, {degenerate} degenerate, worst {:.2} eps, draws in [{least:e}, {most:e}]",
             worst / f64::EPSILON
+        );
+        assert!(
+            (-0.5..0.5).contains(&least) && (-0.5..0.5).contains(&most),
+            "draws in [{least:e}, {most:e}]"
+        );
+        assert!(
+            least < -0.49 && most > 0.49,
+            "the draw covers the interval: [{least:e}, {most:e}]"
         );
         assert!(compared >= 50_000, "{compared} observations compared");
         assert!(

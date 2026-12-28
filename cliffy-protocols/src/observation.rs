@@ -112,27 +112,54 @@ impl RotorObservation {
     /// (review round 3, R3.19).
     pub const NORMALIZATION_FLOOR: f64 = 1e-12;
 
-    /// How far, coefficient by coefficient, [`Self::to_amari_rotor`]'s
-    /// image may sit from the unit quaternion the consensus returns, once
-    /// both are [`Self::canonical`].
+    /// How far apart two unit quaternions are **as rotations**: the
+    /// largest coefficient-wise distance from `self` to whichever of
+    /// `other` and `-other` is the closer — a quaternion and its negative
+    /// are the same rotation. This is the measure
+    /// [`Self::TYPED_ROTOR_TOLERANCE`] is stated in, and the only one
+    /// under which a bound on [`Self::to_amari_rotor`] can hold: near the
+    /// hemisphere boundary the consensus rounds a tiny scalar to zero and
+    /// its hemisphere rule picks the other representative, so the same
+    /// rotation comes back with every sign flipped (review round 4, R4.5:
+    /// `(1e-16, -1, 0, 0)` measured `2.0` — `9e15` ε — as representatives).
+    #[must_use]
+    pub fn rotation_distance(self, other: Self) -> f64 {
+        let dot = self.w * other.w + self.x * other.x + self.y * other.y + self.z * other.z;
+        let sign = if dot < 0.0 { -1.0 } else { 1.0 };
+        [
+            self.w - sign * other.w,
+            self.x - sign * other.x,
+            self.y - sign * other.y,
+            self.z - sign * other.z,
+        ]
+        .iter()
+        .fold(0.0, |farthest: f64, &d| farthest.max(d.abs()))
+    }
+
+    /// How far, as rotations ([`Self::rotation_distance`]),
+    /// [`Self::to_amari_rotor`]'s image may sit from the unit quaternion
+    /// the consensus returns.
     ///
-    /// Not "one ulp" (review round 3, R3.7): `(1, 2, 3, 1)` is five ulps
-    /// off. The conversion takes about eight rounded steps between the
-    /// quaternion and its image — the norm, `hypot`, `atan2`, amari's
-    /// bivector norm, `cos`, `sin` — so errors of a few ulps are intrinsic.
-    /// Measured: the worst over the 68,091 observations the sweep in
-    /// `projection.rs` compares — 200 random ones drawn at each magnitude
-    /// `2^k`, `k = -300..=300`, both hemispheres; 52,109 of them degenerate
-    /// under the floor and skipped — is `2.4` ε, and `2.5` ε over a sweep
-    /// seventeen times larger. This bound is more than six times that.
-    /// There is no component-wise rotor constructor in amari 0.25 to do
-    /// better with.
+    /// An empirical bound, not a proof from counting operations. Measured,
+    /// as rotations, at the commit that fixed review round 4: `2.34` ε
+    /// over the 67,905 observations the sweep in `projection.rs` compares
+    /// — 200 random ones drawn at each magnitude `2^k`, `k = -300..=300`,
+    /// each coefficient uniform in `[-0.5, 0.5) · 2^k`, those degenerate
+    /// under the floor skipped; `2.56` ε over 1,154,377 with seventeen
+    /// times the draws; `2.50` ε and `2.63` ε over the same with the
+    /// interval shifted to `[0.25, 1.25)` and to `[-0.75, 0.25)`. Between
+    /// *representatives* there is no bound: at the hemisphere boundary the
+    /// same rotation comes back with every sign flipped — `2.0` absolute
+    /// for `(1e-16, -1, 0, 0)`, `0.28` ε as a rotation. Not tightened to
+    /// the measurement. There is no component-wise rotor constructor in
+    /// amari 0.25 to do better with.
     pub const TYPED_ROTOR_TOLERANCE: f64 = 16.0 * f64::EPSILON;
 
-    /// The representative the consensus returns, and every comparison of
-    /// rotor observations assumes: a non-negative scalar, and on a zero
-    /// scalar a non-negative axis sum. A quaternion and its negative are
-    /// the same rotation.
+    /// The representative the consensus returns, and the one
+    /// [`Self::to_amari_rotor`] converts from: a non-negative scalar, and
+    /// on a zero scalar a non-negative axis sum. A quaternion and its
+    /// negative are the same rotation; a comparison of two rotations is
+    /// [`Self::rotation_distance`], not of their representatives.
     #[must_use]
     pub fn canonical(self) -> Self {
         if self.w < 0.0 || (self.w == 0.0 && self.x + self.y + self.z < 0.0) {
@@ -213,9 +240,9 @@ impl RotorObservation {
     /// Convert to an amari `Rotor<3,0,0>` for applying rotations.
     ///
     /// Goes through axis–angle and amari's own `from_axis_angle`, so the
-    /// result differs from the unit quaternion by a few ulps — bounded by
-    /// [`Self::TYPED_ROTOR_TOLERANCE`] — a deterministic function of the
-    /// input, which is all the projection contract requires. The half-angle
+    /// result differs from the unit quaternion by a few ulps — bounded, as
+    /// a rotation, by [`Self::TYPED_ROTOR_TOLERANCE`] — a deterministic
+    /// function of the input, which is all the projection contract requires. The half-angle
     /// comes from `atan2(‖axis‖, w)`, which is accurate at every angle;
     /// `acos(w)` loses half its digits near the identity.
     ///
@@ -225,20 +252,26 @@ impl RotorObservation {
     /// turn, and `(1, 5e-13, 0, 0)` is a rotation of `1e-12` radians about
     /// `e1` — an axis is present or absent, never "too small" (review round
     /// 3, R3.6: an axis shorter than `1e-12` was replaced by the identity).
-    /// The result is [`Self::canonical`], the consensus's representative.
-    /// The conversion never fabricates a rotor.
+    /// The observation is converted from its [`Self::canonical`] form — for
+    /// a negative-scalar observation that is the other representative than
+    /// on `develop`, the same rotation. The conversion never fabricates a
+    /// rotor.
     ///
-    /// # Not bit-identical to the consensus
+    /// # Not bit-identical to the consensus — and not canonical
     ///
     /// amari 0.25 has no component-wise rotor constructor — every public
     /// one goes through the exponential of a bivector — so the typed rotor
     /// is the trigonometric image of the observation's angle and axis. It
-    /// reproduces the unit quaternion to within
-    /// [`Self::TYPED_ROTOR_TOLERANCE`], and no better: five ulps for
-    /// `(1, 2, 3, 1)`; the scalar part of an exact half-turn is
-    /// `cos(π/2)` = `6.1e-17`, where the consensus has `0.0`; and the signs
-    /// of zero components may differ (`-0.0` against `0.0`). The projection
-    /// path never goes through this conversion.
+    /// is the same rotation as the consensus's unit quaternion, to within
+    /// [`Self::TYPED_ROTOR_TOLERANCE`] measured by
+    /// [`Self::rotation_distance`], and no better: five ulps for `(1, 2,
+    /// 3, 1)`; the scalar part of an exact half-turn is `cos(π/2)`, where
+    /// the consensus has `0.0`; and the signs of zero components may differ
+    /// (`-0.0` against `0.0`). The result's own sign is whatever the
+    /// trigonometry gives and is **not** promised canonical: 465 of the
+    /// 1,000 half-turns with integer axes `1..=10` cubed come back with a
+    /// negative scalar (review round 4, R4.8). The projection path never
+    /// goes through this conversion.
     #[must_use]
     pub fn to_amari_rotor(&self) -> Option<Rotor<3, 0, 0>> {
         let unit = self.as_unit()?.canonical();

@@ -440,15 +440,18 @@ All notable changes to Cliffy are documented here. Format follows
     (R5.14). Advisories taken: the JavaScript estimator policy (R5.18)
     and the sampler comment (R5.17).
   - `Vector::mv` is private; test code uses `as_multivector()`.
-- Adoption evidence at code HEAD `c28599c`, run at `8d3e436` (which
-  changes no code; review round 5): **403 nextest + 1 ignored + 32
-  doctests green on the pinned nightly AND stable (1.101.0)** (390 before
-  the round, 313 on `develop`; the ignored one is the in-tree sweep
+- Adoption evidence (review round 5): the full matrix at `8d3e436`
+  (code `c28599c`), and the gate on both toolchains again at `6ac43d1`,
+  which since changed two tests' assertions, comments and one doc
+  comment. **403
+  nextest + 1 ignored + 32 doctests green on the pinned nightly AND
+  stable (1.101.0)** (390 before the round, 313 on `develop`; the
+  ignored one is the in-tree sweep
   measurement, run on demand with `--release`), clippy `-D warnings
   --all-targets --all-features` both lanes, rustdoc `-D warnings` both
-  lanes, **wasm lane in headless Chrome and Firefox — lib 48/48 and
-  integration 2/2 + 2/2 (`wasm_tests`, and the new `wasm_store`) in each,
-  zero rustc warnings on the wasm32 target**
+  lanes, **wasm lane in headless Chrome and Firefox — lib 2/2,
+  `wasm_tests` 48/48 and `wasm_store` 2/2 in each, zero rustc warnings
+  on the wasm32 target**
   (run with Nix-provided `chromium`/`chromedriver` and
   `firefox`/`geckodriver`; wasm-pack's own downloaded driver does not
   start on this host), `cliffy-tsukoshi` typecheck + build + 174 vitest,
@@ -489,8 +492,8 @@ All notable changes to Cliffy are documented here. Format follows
   `SnapshotNotPrefix` and `SnapshotNotFinite`. A delta without a tick, or
   with more than one, is no longer recorded; a caller that built deltas
   with empty clocks must give each one tick of its source.
-- `MemoryStoreConfig` has a third field, `now_ms` (review round 5, R5.4):
-  a struct literal without `..` does not compile.
+- `MemoryStoreConfig` has a fourth field, `now_ms` (review round 5, R5.4): a
+  struct literal without `..` does not compile.
 - `GeometricError::correction` is in GA3 basis order — `[s, e1, e2, e12,
   e3, e13, e23, e123]` — where `e3` came before the bivectors (review
   round 5, R5.7). It is serialized; a stored array in the old order names

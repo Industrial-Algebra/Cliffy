@@ -35,12 +35,15 @@ All notable changes to Cliffy are documented here. Format follows
       `develop`'s `acos(w)` lost digits near `w = 1` (4.4e-5 relative at
       `1e-6`), recovered by `atan2(‖axis‖, w)`; 1 at angle π (scalar
       `-3.83e-16` → `6.12e-17`, the correctly rounded `cos(π/2)`); 29
-      within 16 ulp; and 14 at angle 5.7 that are the other hemisphere —
-      every sign flipped, the magnitudes bit-identical: the same rotation
-      in the consensus's canonical form (round 3, R3.6 and R3.7). Against
-      the exact conversion of each probe quaternion, coefficient for
+      within 16 ulp; and 14 at angle 5.7 that are the other hemisphere:
+      the same rotation in the consensus's canonical form, every sign
+      flipped (round 3, R3.6 and R3.7). Their magnitudes are not all
+      bit-identical — the round-3 entry said so — two are and the other
+      twelve are 1 to 12 ulps apart (review round 4, R4.13). Against the
+      exact conversion of each probe quaternion, coefficient for
       coefficient: 50 closer, 70 equal, 24 farther — the 14 flipped among
-      the farther, and the other 10 within 2.7e-16 relative.
+      the farther, and the other 10 within 2.71e-16 relative (the largest
+      2.709e-16).
     - `GeometricState::magnitude` → `coefficient_norm`: 13/22 probe inputs
       differ; with both results finite, 11/19 — one by rounding
       (‖(1,2,3)‖ `3.7416573867739413` → `3.741657386773941`), one by
@@ -124,14 +127,25 @@ All notable changes to Cliffy are documented here. Format follows
     conversion and the wasm ingress all use `as_unit`, and
     `cliffy-tsukoshi` ports it (`rotorAsUnit`, `isDegenerateRotor`); a
     shared parity vector pins both runtimes bit for bit. The typed rotor
-    reproduces the consensus to within `TYPED_ROTOR_TOLERANCE` (16 ε) and
-    no better (amari 0.25 has no component-wise rotor constructor): five
-    ulps for `(1, 2, 3, 1)`, a `6.1e-17` scalar for an exact half-turn,
-    `±0.0` signs — measured (worst 2.4 ε over 68,091 observations), stated
-    and tested, not hidden. It returns the consensus's canonical
-    hemisphere, and a present axis is a rotation at any size: `(1, 5e-13,
-    0, 0)` is `1e-12` radians about `e1`, down to the smallest subnormal —
-    it used to come back the identity (review round 3, R3.6 and R3.7).
+    is the same rotation as the consensus's unit quaternion, to within
+    `TYPED_ROTOR_TOLERANCE` (16 ε) and no better (amari 0.25 has no
+    component-wise rotor constructor): five ulps for `(1, 2, 3, 1)`, a
+    `6.1e-17` scalar for an exact half-turn, `±0.0` signs. The bound is on
+    the *rotation* — `RotorObservation::rotation_distance`, to whichever of
+    a quaternion and its negative is closer — and is empirical: measured
+    worst 2.34 ε over 67,905 observations and 2.56 ε over 1,154,377, under
+    a corrected sampler (review round 4, R4.9: the sweep's "uniform
+    `[-0.5, 0.5)`" draw was uniform on `[-1, 0.5)`, half of it at up to
+    twice the magnitude). As representatives there is no bound: at the
+    hemisphere boundary the eigensolver rounds `(1e-16, -1, 0, 0)`'s scalar
+    to zero and picks the other one — every sign flipped, `2.0` apart,
+    `0.28` ε as rotations (R4.5). And the output's own sign is not
+    promised: it converts from the canonical form of its observation, but
+    465 of the 1,000 half-turns with integer axes `1..=10` come back with a
+    negative scalar (R4.8). A present axis is a rotation at any size:
+    `(1, 5e-13, 0, 0)` is `1e-12` radians about `e1`, down to the
+    smallest subnormal — it used to come back the identity (review round
+    3, R3.6 and R3.7).
   - Fallible rotor API: `Rotor::{from_bivector, from_axis_angle,
     to_rotation_matrix, apply_to_vector}` and `Multivector::exp()` return
     `Result`; test fixtures `.expect()`.
@@ -145,11 +159,15 @@ All notable changes to Cliffy are documented here. Format follows
     documents its identity fallback: `Rotor` accepts arbitrary `GA3`
     without validating rotor structure, so that fallback is a sanitize,
     not an excluded case.
-  - **`delta.rs` repaired** (review rounds 1 and 2). `StateDelta::between`
+  - **`delta.rs` repaired** (review rounds 1–4). `StateDelta::between`
     returns `Result`: of the encodings that reconstruct the target — every
     coefficient within `FIDELITY_TOLERANCE` (1e-10, relative to the
-    target's largest coefficient, a test made exactly on the three
-    numbers, never on the rounded product) — it chooses the one that
+    target's largest coefficient; the test is made exactly on its three
+    binary64 numbers, never on the rounded product — though the deviation
+    itself is a rounded subtraction, so the coefficient error can exceed
+    the bound by up to half an ulp of it: `(1e20, -1e-10) → (1, 1e-10)`
+    is accepted with an exact error `1e-30` past the bound, review round 4,
+    R4.10) — it chooses the one that
     lands closer, additive on a tie: `1 → 1e-6` takes the compressed form,
     two ulps off, over an additive form 135,795 ulps off that is within
     tolerance (review round 3, R3.5 and R3.10) — or refuses the pair
@@ -160,58 +178,96 @@ All notable changes to Cliffy are documented here. Format follows
     change under cancellation (`1 → (1e-20, 5e-21, 0)`), a non-finite
     state. There is no absolute source floor (it used to choose the
     additive form for `1e-11 → 1e-20`, 210,911,779 ulp off, where the log
-    form is 4 ulp off). `apply_delta` and `DeltaBatch::apply_to` return
-    `Result` and never mutate on failure: an additive sum that overflows,
+    form is 4 ulp off). `Additive` is measured by the same tolerance, not
+    exact by construction — `0.2 + (0.9 - 0.2)` is `0.8999999999999999`
+    (review round 4, R4.11). `apply_delta` and `DeltaBatch::apply_to`
+    return `Result` and never mutate on failure: an additive sum that overflows,
     or a compressed factor that is not a normal `f64` — `exp(-750)` is
     `0.0` and silently rescaled `1e300` to `0.0`; `exp(710)` overflows.
     Every encoding carries one GA3 and estimates the same size; the
-    serialized length depends on the codec — in JSON `Compressed` is two
-    bytes longer than `Additive` for the same transform, 216 against 214
-    (review round 3, R3.12). No per-component or bit-exact guarantee is
+    serialized length depends on the codec — in JSON `Compressed` was two
+    bytes longer than `Additive` for the same `+1` transform (empty source
+    clock, one target tick, a nil id: 216 against 214; the totals are
+    example-specific) (review round 3, R3.12). No per-component or bit-exact guarantee is
     made for the compressed form, and none in ulps: the guarantee is the
     relative test, and the measurements are four ulps at `1e-11 → 1e-20`,
     two at `1 → 1e-6`, 107 at `1e300 → 1` (2.4e-14 relative; R3.13). A
     compressed transform must be a scalar — `exp` of anything else
     changes the state's grade, not its scale, and is refused (R3.11). It
     is kept for parity with tsukoshi's `DeltaEncoding`, and
-    `Multiplicative` is never selected by `between`. The tsukoshi
-    `applyDelta` is still infallible (BACKLOG).
-  - **The store's log is its only source of truth** (review round 2).
+    `Multiplicative` is never selected by `between`. A delta built by
+    `between` never fails on the state it was computed from, and can on
+    any other — `between(0, MAX)` applied to `MAX` is `Err`; a delta
+    carries no source state to check against (review round 4, R4.12). The
+    tsukoshi `applyDelta` is still infallible (BACKLOG).
+  - **The store's log is its only source of truth** (review rounds 2–4).
     `MemoryStore` no longer caches a current state beside the log;
     `get_current_state` and `recover_state` replay snapshot + log every
     time. `append_operation` validates the delta against the replayed
-    state *before* recording it, and refuses with `DeltaApplyError::NoState`
-    while the store holds no snapshot (an unseeded append used to be
-    recorded, then vanish — or fail — at compaction). `compact()` snapshots
-    the replayed state with a covering clock and never clears the log on a
-    failed replay (it used to write `2` for `1 + 1 + 1`).
+    state *and clock* before recording it, and refuses with
+    `DeltaApplyError::NoState` while the store holds no snapshot (an
+    unseeded append used to be recorded, then vanish — or fail — at
+    compaction). `compact()` snapshots the replayed state with a covering
+    clock and never clears the log on a failed replay (it used to write
+    `2` for `1 + 1 + 1`).
     **Breaking for implementors and callers of `GeometricStore`:**
     `fn append_operation(&mut self, delta: StateDelta) -> Result<(), DeltaApplyError>`
-    (was `()`); `MemoryStore::get_current_state(&self) -> Result<Option<GA3>, DeltaApplyError>`
+    and `fn save_snapshot(&mut self, state: &GA3, clock: &VectorClock) -> Result<(), DeltaApplyError>`
+    (were `()`); `MemoryStore::get_current_state(&self) -> Result<Option<GA3>, DeltaApplyError>`
     and `recover_state(store) -> Result<Option<RecoveryResult>, DeltaApplyError>`
-    (were `Option<…>`). Implementors return the replay's verdict; callers
-    handle `Err` — an unseeded store is seeded with `save_snapshot` first.
+    (were `Option<…>`). Implementors return the verdict; callers handle
+    `Err` — an unseeded store is seeded with `save_snapshot` first.
     `MemoryStore` is the only implementor of the Rust trait.
-    **Review round 3** (R3.3, R3.4, R3.21, and two siblings found by
-    probe): one rule decides replay — the clock of the state an operation
-    is applied to. An operation that clock covers is skipped; one whose
-    `from_clock` the clock does not reach is refused with the new
-    `DeltaApplyError::MissingPrerequisite` (at append: not recorded; at
-    replay: the log is not replayed — so a snapshot saved after an append
-    can no longer apply a pending operation to a base it was not computed
-    on); any other is applied. A concurrent operation is not covered — it
-    used to be dropped by the next compaction as "covered" (two `+1` from
-    one base, compaction at one operation: state `2` for a log that says
-    `3`) — nor is one without a clock (it used to be recorded and never
-    applied). An operation the clock already covers is refused at append
-    with the new `DeltaApplyError::DuplicateOperation` (it used to be
-    applied twice before a compaction and ignored after one).
+    **What the log guarantees** — round 3 wrote one replay rule and round
+    4 found four P1s in it (R4.1–R4.4), so the contract is now this:
+    - *An operation is one tick of its source.* Its `to_clock` is its
+      `from_clock` with the source's count up by exactly one, every other
+      count equal; anything else is refused with the new
+      `DeltaApplyError::NotOneTick`, at append and at replay. A delta that
+      claims two ticks cannot vouch for the first — `+3: {} → {a: 2}`
+      arriving first hid `+5: {} → {a: 1}` as a duplicate: state `13`
+      where test order gives `18` — and one that claims none can never be
+      recognised as applied: round 3 applied `+1: {} → {}`; it replayed
+      `2`, and `3` once that recovery was saved as the snapshot. That is
+      reversed.
+    - *Clocks are their ticks.* Every comparison reads an absent entry as
+      zero — `{a: 1, b: 0}` is `{a: 1}` and `{b: 0}` is empty.
+      `at_or_before` used to compare structurally for equality: a
+      redelivery padded with a zero entry was applied twice (`3`, and `4`
+      after a snapshot), and an empty prerequisite padded with one was
+      refused as missing. `VectorClock::same_ticks` is the by-value
+      equality; `Eq` is on the map.
+    - *Replay is a function of the log.* From the snapshot, each recorded
+      operation in turn is skipped when the state's clock covers it,
+      refused with `DeltaApplyError::MissingPrerequisite` when the clock
+      does not reach its `from_clock`, and otherwise applied — one rule,
+      shared by both replay paths and by append. An operation the clock
+      already covers is refused at append with
+      `DeltaApplyError::DuplicateOperation`. Concurrent operations are
+      composed in log order; this is an operation log, not a CRDT merge —
+      a rescale and an addition do not commute.
+    - *A snapshot covers a prefix of the log.* `save_snapshot` refuses
+      `DeltaApplyError::SnapshotNotPrefix` when its clock covers an
+      operation that follows one it does not cover: over `[×1e-6 by A,
+      +1 by B]` — state `1.000001` — the valid B-only snapshot `2 @ {B: 1}`
+      recovered `0.0000020000000000000008` at the same clock. Saving the
+      recovered state, and compaction, change nothing.
+    Where the old numbers come from, as they differ by revision — two
+    concurrent `+1` from one base over `1`, compaction at one operation:
+    on `develop` (`9cc98eb`) the cache applied both, state `3`, though its
+    strict replay would not have; round 2 of this PR removed the cache,
+    and the next compaction then dropped the second operation as
+    "covered" — state `2` for a log that says `3` (`281de6d`); round 3
+    repaired the rule, state `3`. A duplicate `A: 1` delivered before a
+    compaction was applied twice by both older revisions (`3`); after one,
+    `3` on `develop` and `2` at `281de6d`; it is refused now. (Review
+    round 4, R4.14: the round-3 entry attributed the `2` to `develop`.)
     `operations_since` returns what the given clock does not cover, so a
-    peer at `{a: 1}` now learns of a concurrent `{b: 1}`. `VectorClock`
-    gains `at_or_before` and `is_empty`. **tsukoshi's `MemoryStore` is a
-    separate implementation and shares none of this**: it still caches a
-    current state, replays only operations strictly after the snapshot's
-    clock, and its `appendOperation` returns `void` (BACKLOG).
+    peer at `{a: 1}` learns of a concurrent `{b: 1}`. **tsukoshi's
+    `MemoryStore` is a separate implementation and shares none of this**:
+    it still caches a current state, replays only operations strictly
+    after the snapshot's clock, and its `appendOperation` returns `void`
+    (BACKLOG).
   - `amari-flynn`: `verify_probability_bound` → `verify_violation_bound`.
     What is preserved is the **frame** — the predicate is true on failure,
     the comparison direction is the same. The estimator is not: 0.25
@@ -234,7 +290,10 @@ All notable changes to Cliffy are documented here. Format follows
     interval decides — amari-flynn's Hoeffding one at a fixed 95%,
     `p̂ + sqrt(ln(40)/(2n)) <= bound` — and labels the report's Wilson
     interval and its gap-tail confidence as the separate diagnostics they
-    are (R3.16); a `Skipped` sample is a non-failure, the probability
+    are (R3.16): the latter is `max(0, 1 − 2·exp(−2n(bound − p̂)²))`,
+    floored at zero — one clean sample against a bound of `0.1` reads
+    `−0.96` before the floor and `0.0` in the report (review round 4,
+    R4.16). A `Skipped` sample is a non-failure, the probability
     unconditional over the attempts (R3.20).
   - **The wasm32 test lane runs** (review round 2). The integration target
     had 16 compile errors on `develop` (one more at this PR's first head)
@@ -249,11 +308,11 @@ All notable changes to Cliffy are documented here. Format follows
   - **Review round 3** (code HEAD `355e1ce`): twenty-one findings, each
     replayed with the reviewer's harness before any fix. Six were P1: a
     subnormal point projected to NaNs — the round-2 fallback multiplied
-    by `1/largest`, which is `inf` once `largest` is subnormal — and a
-    NaN point verified `Pass` — the distance reduction folded with
-    `f64::max` — on both public surfaces, with no manifold test in the
-    browser-run suite; compaction dropped an acknowledged concurrent
-    operation; `append_operation` accepted a delta whose causal
+    by `1/largest`, which overflows to `inf` once `largest` is small
+    enough — and a NaN point verified `Pass` — the distance reduction
+    folded with `f64::max` — on both public surfaces, with no manifold
+    test in the browser-run suite; compaction dropped an acknowledged
+    concurrent operation; `append_operation` accepted a delta whose causal
     predecessor was absent; the fidelity tolerance, rounded, admitted a
     relative error of `2e-10`; and a rotation below the axis cutoff was
     replaced by the identity. The rest are recorded at their sites above.
@@ -261,13 +320,35 @@ All notable changes to Cliffy are documented here. Format follows
     corrected where they stood: the oracle's tally (R3.8), the
     integer-grid domain (R3.9), `since = "TBD"` failing a lint it passes
     (R3.17), and the typed rotor's "one ulp" (R3.7).
+  - **Review round 4** (at `649b002`; code HEAD `4c05ff6`): eighteen
+    findings, each replayed with the reviewer's harness before any fix.
+    **Not converged — 7 P1, 9 P2, 2 P3, and five of the seven in round
+    3's own fixes.** The P1s: a zero-padded clock bypassed duplicate
+    detection; a two-tick delta hid an unseen operation as a duplicate;
+    an operation without a tick replayed once per snapshot; a snapshot
+    that was not a prefix of the log redefined pending operations; the
+    typed rotor's bound failed at the hemisphere boundary, compared as
+    representatives; a `NaN` in a slot no constraint read verified
+    `Pass`; and a finite magnitude target manufactured `inf` and `NaN`
+    (on `develop` too). The contract is stated above and in the module
+    docs; the store gained a seeded model test that fails if any of its
+    three rules is removed. The wasm `Manifold` — a second implementation
+    of the Rust one's rules, into which each of their defects had to be
+    fixed twice — is now a wrapper over it. Three more of the author's
+    claims fell and are corrected where they stood: the 14 flipped
+    magnitudes "bit-identical" (two are; R4.13), the compaction `2`
+    attributed to `develop` (it is this PR's own `281de6d`; R4.14), and
+    the removed helper described as an unconditional logarithm (it had an
+    additive fallback; R4.15); and the round-4 contract promised that
+    copying the replay harness replayed every number, which two of its
+    six modes did not (R4.18).
   - `Vector::mv` is private; test code uses `as_multivector()`.
-- Adoption evidence at code HEAD `355e1ce` (review round 3): **375
+- Adoption evidence at code HEAD `4c05ff6` (review round 4): **390
   nextest + 32 doctests green on the pinned nightly AND stable (1.101.0)**
-  (360 before the round, 313 on `develop`), clippy `-D warnings
+  (375 before the round, 313 on `develop`), clippy `-D warnings
   --all-targets --all-features` both lanes, rustdoc `-D warnings` both
   lanes, **wasm lane in headless Chrome and Firefox — lib 2/2 and
-  integration 45/45 in each, zero rustc warnings on the wasm32 target**
+  integration 46/46 in each, zero rustc warnings on the wasm32 target**
   (run with Nix-provided `chromium`/`chromedriver` and
   `firefox`/`geckodriver`; wasm-pack's own downloaded driver does not
   start on this host), `cliffy-tsukoshi` typecheck + build + 174 vitest,
@@ -286,14 +367,23 @@ All notable changes to Cliffy are documented here. Format follows
 ### Removed (breaking — WS-A, Amari 0.25 adoption)
 
 - `cliffy_protocols::delta::compute_delta_compressed(&from, &to) -> GA3`
-  (public in 0.4.0; review round 3, R3.14). It returned the scalar
-  `ln(‖to‖ / ‖from‖)` unconditionally — `NaN`, `inf` and subnormal
-  factors included — and chose nothing. Replace with
+  (public in 0.4.0; review round 3, R3.14). On `develop` it had two
+  paths and tagged neither (review round 4, R4.15; the round-3 entry
+  described only the first): when `‖from‖ >= 1e-10` it returned the
+  scalar `ln(‖to‖ / ‖from‖)` — a ratio, so `NaN`, `inf` and subnormal
+  factors included — and otherwise the plain difference `to - from`, so
+  `0 → 2` gave `2.0` and `1e-11 → 2` gave `1.99999999999`, not a
+  logarithm. A caller could not tell which it had. Replace with
   `compressed_transform(&from, &to) -> Option<GA3>`, `None` when the
   factor is not computable; to carry a transition, build the delta with
-  `StateDelta::between`, which chooses the encoding or refuses the pair.
-- `GeometricStore::append_operation` returns `Result` (see Changed);
-  `DeltaApplyError` gains `MissingPrerequisite` and `DuplicateOperation`.
+  `StateDelta::between`, which chooses the encoding — and tags it — or
+  refuses the pair.
+- `GeometricStore::append_operation` and `GeometricStore::save_snapshot`
+  return `Result` (see Changed); `DeltaApplyError` gains
+  `MissingPrerequisite`, `DuplicateOperation`, `NotOneTick` and
+  `SnapshotNotPrefix`. A delta without a tick, or with more than one, is
+  no longer recorded; a caller that built deltas with empty clocks must
+  give each one tick of its source.
 
 ### Removed (breaking — Phase 2 WS0, the salvage reaches tsukoshi)
 

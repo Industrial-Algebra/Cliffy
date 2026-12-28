@@ -15,7 +15,7 @@ import {
 
 // Import the TypeScript protocols
 import { VectorClock } from './vector-clock.js';
-import { ObservationSet, scalarObservation, vectorObservation, MAX_CROSS_RUNTIME_SEQ } from './observation.js';
+import { ObservationSet, rotorObservation, scalarObservation, vectorObservation, MAX_CROSS_RUNTIME_SEQ } from './observation.js';
 import { scalarMean, vectorMean, rotorConsensus } from './projection.js';
 import { latticeJoin, latticeMeet } from './lattice.js';
 import {
@@ -765,5 +765,45 @@ describe('wire root shape (review round 10)', () => {
 
   it('still accepts the empty array (empty set)', () => {
     expect(ObservationSet.fromWireJson('[]').size).toBe(0);
+  });
+});
+
+// WS-A PR #366, review round 2 (R2.6): the Rust side changed and this
+// mirror did not — identical wire bytes gave Rust `null` and TS the
+// identity rotor. A rotor observation is a quaternion up to scale; the
+// naive norm overflows above ~1e154. These pin the shared rule.
+describe('rotor consensus: scale invariance and degeneracy (Rust parity)', () => {
+  const H = Math.SQRT1_2;
+  const A = '00000000-0000-4000-8000-000000000001';
+  const B = '00000000-0000-4000-8000-000000000002';
+  const C = '00000000-0000-4000-8000-000000000003';
+
+  it('a 180° turn at MAX scale is that turn — the naive norm overflows to Infinity', () => {
+    const a = new ObservationSet();
+    a.insert(rotorObservation(A, 0, { w: 0, x: Number.MAX_VALUE, y: Number.MAX_VALUE, z: 0 }));
+    const c = rotorConsensus(a);
+    expect(c).not.toBeNull();
+    expect(c!.w).toBe(0);
+    expect(Math.abs(c!.x - H)).toBeLessThanOrEqual(2 * Number.EPSILON);
+    expect(Math.abs(c!.y - H)).toBeLessThanOrEqual(2 * Number.EPSILON);
+    expect(c!.z).toBe(0);
+  });
+
+  it('skips what carries no rotation and keeps the rest bit-identical', () => {
+    const good = rotorObservation(A, 0, { w: H, x: H, y: 0, z: 0 });
+    const alone = new ObservationSet();
+    alone.insert(good);
+    const mixed = new ObservationSet();
+    mixed.insert(good);
+    mixed.insert(rotorObservation(B, 0, { w: 0, x: 1e-200, y: 0, z: 0 })); // true norm below the floor
+    mixed.insert(rotorObservation(C, 0, { w: 0, x: 0, y: 0, z: 0 })); // zero
+    expect(rotorConsensus(mixed)).toEqual(rotorConsensus(alone));
+  });
+
+  it('all-degenerate sets project to null — never fabricate', () => {
+    const a = new ObservationSet();
+    a.insert(rotorObservation(A, 0, { w: 0, x: 1e-200, y: 0, z: 0 }));
+    a.insert(rotorObservation(B, 0, { w: 0, x: 0, y: 0, z: 0 }));
+    expect(rotorConsensus(a)).toBeNull();
   });
 });

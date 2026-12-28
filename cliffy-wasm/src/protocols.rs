@@ -225,8 +225,12 @@ impl ObservationSet {
     /// # Errors
     ///
     /// Returns a `JsValue` when `node_id` is not a valid UUID, `seq` is
-    /// not a non-negative integer, or the quaternion is degenerate
-    /// (near-zero norm).
+    /// not a non-negative integer, or the quaternion is degenerate: the
+    /// zero quaternion, a non-finite component, or a computed norm below
+    /// `1e-12`. A finite nonzero quaternion is a rotation at any scale —
+    /// components as large as `f64::MAX` are accepted, and `(0, MAX, MAX,
+    /// 0)` is a 180° turn (review round 3, R3.15: this said they were
+    /// refused).
     #[wasm_bindgen(js_name = observeRotor)]
     pub fn observe_rotor(
         &mut self,
@@ -237,17 +241,7 @@ impl ObservationSet {
         y: f64,
         z: f64,
     ) -> Result<(), JsValue> {
-        let rotor = CoreRotorObservation { w, x, y, z };
-        let norm = rotor.norm();
-        if norm < 1e-12 {
-            return Err(JsValue::from_str("degenerate rotor: near-zero norm"));
-        }
-        let unit = CoreRotorObservation {
-            w: rotor.w / norm,
-            x: rotor.x / norm,
-            y: rotor.y / norm,
-            z: rotor.z / norm,
-        };
+        let unit = validate_rotor(w, x, y, z).map_err(JsValue::from_str)?;
         let observation = CoreObservation::new_rotor(parse_uuid(node_id)?, f64_to_seq(seq)?, unit);
         self.inner.insert(observation);
         Ok(())
@@ -336,6 +330,24 @@ fn f64_to_seq(seq: f64) -> Result<u64, JsValue> {
         .ok_or_else(|| JsValue::from_str(&format!("seq must be a non-negative integer, got {seq}")))
 }
 
+/// f64 quadruple → unit rotor observation, or the reason it is refused.
+///
+/// Refuses what `RotorObservation::is_degenerate` says carries no
+/// rotation: a non-finite component, the zero quaternion, or a computed
+/// norm below the `1e-12` floor — the floor is on the norm as binary64
+/// computes it. A finite nonzero quaternion is a rotation at
+/// any scale and is normalized robustly — `(0, MAX, MAX, 0)` is a 180°
+/// turn, where dividing by its naive norm (`inf`) used to record four
+/// zeros. Pure — testable on non-wasm hosts.
+fn validate_rotor(w: f64, x: f64, y: f64, z: f64) -> Result<CoreRotorObservation, &'static str> {
+    if ![w, x, y, z].iter().all(|c| c.is_finite()) {
+        return Err("non-normalizable rotor: non-finite component");
+    }
+    CoreRotorObservation { w, x, y, z }
+        .as_unit()
+        .ok_or("degenerate rotor: zero, or norm below 1e-12")
+}
+
 /// Generate a random UUID suitable for use as a node ID.
 #[wasm_bindgen(js_name = generateNodeId)]
 #[must_use]
@@ -346,6 +358,14 @@ pub fn generate_node_id() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The JsValue-binding tests below need a JS runtime. Without this the
+    // wasm-bindgen runner skips the whole lib target in browser mode ("only
+    // configured to run in node.js") — and `wasm-pack test --node` skips the
+    // `run_in_browser` integration suite instead. With it, CI's browser
+    // steps run both targets.
+    #[cfg(target_arch = "wasm32")]
+    wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_browser);
 
     #[test]
     fn test_vector_clock_wasm() {
@@ -373,19 +393,78 @@ mod tests {
         assert!((left.scalar_mean().unwrap() - 7.5).abs() < 1e-12);
     }
 
-    #[cfg(target_arch = "wasm32")] // js_sys::Array — runs under wasm-pack test
     #[test]
+    fn test_rotor_validation_is_pure() {
+        // A finite nonzero quaternion is a rotation at any scale.
+        let turn = validate_rotor(0.0, f64::MAX, f64::MAX, 0.0).expect("a 180-degree turn");
+        let half = std::f64::consts::FRAC_1_SQRT_2;
+        for got in [turn.x, turn.y] {
+            assert!((got - half).abs() <= 2.0 * f64::EPSILON, "{got} vs {half}");
+        }
+        assert_eq!([turn.w, turn.z], [0.0, 0.0]);
+        let unit = validate_rotor(0.0, 1e-11, 0.0, 0.0).expect("above the floor");
+        assert_eq!([unit.w, unit.x, unit.y, unit.z], [0.0, 1.0, 0.0, 0.0]);
+        // What carries no rotation is refused, each with its reason.
+        assert_eq!(
+            validate_rotor(f64::NAN, 0.0, 0.0, 1.0).unwrap_err(),
+            "non-normalizable rotor: non-finite component"
+        );
+        assert_eq!(
+            validate_rotor(0.0, f64::INFINITY, 0.0, 0.0).unwrap_err(),
+            "non-normalizable rotor: non-finite component"
+        );
+        assert_eq!(
+            validate_rotor(0.0, 0.0, 0.0, 0.0).unwrap_err(),
+            "degenerate rotor: zero, or norm below 1e-12"
+        );
+        assert_eq!(
+            validate_rotor(0.0, 1e-13, 0.0, 0.0).unwrap_err(),
+            "degenerate rotor: zero, or norm below 1e-12"
+        );
+    }
+
+    // The wire ingress refuses what carries no rotation (non-finite, zero,
+    // below the floor) and records nothing for it; a large-scale rotation is
+    // normalized, not turned into zeros.
+    #[cfg(target_arch = "wasm32")]
+    #[wasm_bindgen_test::wasm_bindgen_test]
+    fn observe_rotor_refuses_a_non_normalizable_rotor() {
+        let a = Uuid::new_v4().to_string();
+        let mut set = ObservationSet::new();
+        assert!(set.observe_rotor(&a, 1.0, f64::NAN, 0.0, 0.0, 1.0).is_err());
+        assert!(set
+            .observe_rotor(&a, 2.0, 0.0, f64::INFINITY, 0.0, 0.0)
+            .is_err());
+        assert!(set.observe_rotor(&a, 3.0, 0.0, 0.0, 0.0, 0.0).is_err());
+        assert_eq!(set.len(), 0, "a refused rotor is never recorded");
+        set.observe_rotor(&a, 0.0, 0.0, f64::MAX, f64::MAX, 0.0)
+            .expect("a 180-degree turn, at any scale");
+        assert_eq!(set.len(), 1);
+    }
+
+    // js_sys::Array — browser only. `#[wasm_bindgen_test]`, not `#[test]`:
+    // the runner does not register plain tests (this one never ran either).
+    #[cfg(target_arch = "wasm32")]
+    #[wasm_bindgen_test::wasm_bindgen_test]
     fn test_observation_set_rotor_consensus() {
         let a = Uuid::new_v4().to_string();
         let mut set = ObservationSet::new();
-        set.observe_rotor(&a, 0.0, 1.0, 0.0, 0.0, 0.0).unwrap(); // identity
-        set.observe_rotor(&a, 1.0, 0.0, 1.0, 0.0, 0.0).unwrap(); // 180° x
+        set.observe_rotor(&a, 0.0, 1.0, 0.0, 0.0, 0.0)
+            .expect("identity");
+        // 90° about x: (cos 45°, sin 45°, 0, 0). The Markley mean of the
+        // identity and a 90° turn is unique — 22.5° about x. (This test
+        // used a 180° turn, where `M = diag(1, 1, 0, 0)` has a double
+        // eigenvalue and *any* `(a, b, 0, 0)` is a mean; it expected one
+        // particular tie-break. It had never run: plain `#[test]`.)
+        let half = std::f64::consts::FRAC_1_SQRT_2;
+        set.observe_rotor(&a, 1.0, half, half, 0.0, 0.0)
+            .expect("90 degrees about x");
         let consensus = set.rotor_consensus().expect("consensus exists");
-        // Mean of identity and 180°x: 90°x → w = x = √2/2 (up to sign).
         let w: f64 = consensus.get(0).as_f64().unwrap();
         let x: f64 = consensus.get(1).as_f64().unwrap();
-        assert!((w.abs() - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-9);
-        assert!((x.abs() - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-9);
+        let eighth = std::f64::consts::FRAC_PI_8;
+        assert!((w - eighth.cos()).abs() < 1e-9, "w = {w}");
+        assert!((x - eighth.sin()).abs() < 1e-9, "x = {x}");
     }
 
     #[test]

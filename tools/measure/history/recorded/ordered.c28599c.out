@@ -1,0 +1,5 @@
+n=1 before=1.000001 save B=Err(SnapshotNotPrefix) after=1.000001 a=1 b=1 replayed=0
+n=2 before=1.000001 save B=Err(SnapshotNotPrefix) after=1.000001 a=1 b=1 replayed=0
+n=3 before=1.000001 save B=Err(SnapshotNotPrefix) after=1.000001 a=1 b=1 replayed=2
+wrong save=Err(SnapshotNotPrefix) state=1.000001
+partial save=Err(SnapshotNotPrefix) state=6 pending=2 replayed=2 a=1 b=1

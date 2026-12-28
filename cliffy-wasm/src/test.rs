@@ -143,7 +143,10 @@ impl GeometricError {
         self.inner.gradient.to_vec()
     }
 
-    /// Get the correction as [s, e1, e2, e3, e12, e13, e23, e123]
+    /// Get the correction as [s, e1, e2, e12, e3, e13, e23, e123]: the
+    /// point's own layout, the order `Manifold.project` takes and returns.
+    /// Added to the point, it gives the projection. (`e3` used to come in
+    /// the `e12` slot: review round 5, R5.7.)
     #[wasm_bindgen(getter)]
     #[must_use]
     pub fn correction(&self) -> Vec<f64> {
@@ -243,19 +246,14 @@ impl InvariantTestReport {
 }
 
 /// A geometric manifold for testing state validity
+///
+/// The JS surface of [`cliffy_test::manifold::Manifold`], which decides everything.
+/// It was a second implementation of the same rules, and each of its
+/// defects had to be found and fixed twice — in review rounds 3 and 4 of
+/// #366 alike.
 #[wasm_bindgen]
 pub struct Manifold {
-    name: String,
-    constraints: Vec<ConstraintType>,
-    tolerance: f64,
-}
-
-#[derive(Clone)]
-enum ConstraintType {
-    Magnitude(f64),
-    Scalar(f64),
-    PureVector,
-    PureBivector,
+    inner: cliffy_test::manifold::Manifold,
 }
 
 #[wasm_bindgen]
@@ -265,9 +263,7 @@ impl Manifold {
     #[must_use]
     pub fn new(name: &str) -> Self {
         Self {
-            name: name.to_string(),
-            constraints: Vec::new(),
-            tolerance: 1e-10,
+            inner: cliffy_test::manifold::Manifold::new(name),
         }
     }
 
@@ -275,7 +271,7 @@ impl Manifold {
     #[wasm_bindgen(js_name = withTolerance)]
     #[must_use]
     pub fn with_tolerance(mut self, tolerance: f64) -> Self {
-        self.tolerance = tolerance;
+        self.inner = self.inner.with_tolerance(tolerance);
         self
     }
 
@@ -283,23 +279,26 @@ impl Manifold {
     #[wasm_bindgen(js_name = withMagnitude)]
     #[must_use]
     pub fn with_magnitude(mut self, target: f64) -> Self {
-        self.constraints.push(ConstraintType::Magnitude(target));
+        self.inner = self
+            .inner
+            .with_constraint(cliffy_test::manifold::MagnitudeConstraint::new(target));
         self
     }
 
     /// Add a unit magnitude constraint
     #[wasm_bindgen(js_name = withUnitMagnitude)]
     #[must_use]
-    pub fn with_unit_magnitude(mut self) -> Self {
-        self.constraints.push(ConstraintType::Magnitude(1.0));
-        self
+    pub fn with_unit_magnitude(self) -> Self {
+        self.with_magnitude(1.0)
     }
 
     /// Add a scalar constraint
     #[wasm_bindgen(js_name = withScalar)]
     #[must_use]
     pub fn with_scalar(mut self, target: f64) -> Self {
-        self.constraints.push(ConstraintType::Scalar(target));
+        self.inner = self
+            .inner
+            .with_constraint(cliffy_test::manifold::ScalarConstraint::new(target));
         self
     }
 
@@ -307,7 +306,9 @@ impl Manifold {
     #[wasm_bindgen(js_name = withPureVector)]
     #[must_use]
     pub fn with_pure_vector(mut self) -> Self {
-        self.constraints.push(ConstraintType::PureVector);
+        self.inner = self
+            .inner
+            .with_constraint(cliffy_test::manifold::PureVectorConstraint);
         self
     }
 
@@ -315,7 +316,9 @@ impl Manifold {
     #[wasm_bindgen(js_name = withPureBivector)]
     #[must_use]
     pub fn with_pure_bivector(mut self) -> Self {
-        self.constraints.push(ConstraintType::PureBivector);
+        self.inner = self
+            .inner
+            .with_constraint(cliffy_test::manifold::PureBivectorConstraint);
         self
     }
 
@@ -323,148 +326,60 @@ impl Manifold {
     #[wasm_bindgen]
     #[must_use]
     pub fn contains(&self, coeffs: &[f64]) -> bool {
-        if coeffs.len() != 8 {
-            return false;
-        }
-        let point = GA3::from_coefficients(coeffs.to_vec());
-        self.distance_internal(&point) < self.tolerance
+        Self::point(coeffs).is_some_and(|point| self.inner.contains(&point))
     }
 
     /// Calculate distance from the manifold
     #[wasm_bindgen]
     #[must_use]
     pub fn distance(&self, coeffs: &[f64]) -> f64 {
-        if coeffs.len() != 8 {
-            return f64::INFINITY;
-        }
-        let point = GA3::from_coefficients(coeffs.to_vec());
-        self.distance_internal(&point)
+        Self::point(coeffs).map_or(f64::INFINITY, |point| self.inner.distance(&point))
     }
 
     /// Project a point onto the manifold
     #[wasm_bindgen]
     #[must_use]
     pub fn project(&self, coeffs: &[f64]) -> Vec<f64> {
-        if coeffs.len() != 8 {
-            return coeffs.to_vec();
-        }
-        let point = GA3::from_coefficients(coeffs.to_vec());
-        let projected = self.project_internal(&point);
-        (0..8).map(|i| projected.get(i)).collect()
+        Self::point(coeffs).map_or_else(
+            || coeffs.to_vec(),
+            |point| {
+                let projected = self.inner.project(&point);
+                (0..8).map(|i| projected.get(i)).collect()
+            },
+        )
     }
 
     /// Verify that a point lies on the manifold
     #[wasm_bindgen]
     #[must_use]
     pub fn verify(&self, coeffs: &[f64]) -> TestResult {
-        if coeffs.len() != 8 {
-            return TestResult::fail_with_distance(
-                f64::INFINITY,
-                "Invalid coefficients: expected 8 elements",
-            );
-        }
-        let point = GA3::from_coefficients(coeffs.to_vec());
-        let dist = self.distance_internal(&point);
-
-        if dist < self.tolerance {
-            TestResult::pass()
-        } else {
-            TestResult::fail_with_distance(dist, &format!("Point not on manifold '{}'", self.name))
-        }
+        Self::point(coeffs).map_or_else(
+            || {
+                TestResult::fail_with_distance(
+                    f64::INFINITY,
+                    "Invalid coefficients: expected 8 elements",
+                )
+            },
+            |point| TestResult {
+                inner: self.inner.verify(&point),
+            },
+        )
     }
 
-    fn distance_internal(&self, point: &GA3) -> f64 {
-        self.constraints
-            .iter()
-            .map(|c| Self::constraint_distance(c, point))
-            .fold(0.0, f64::max)
+    /// The point behind eight coefficients; `None` for any other count.
+    fn point(coeffs: &[f64]) -> Option<GA3> {
+        (coeffs.len() == 8).then(|| GA3::from_coefficients(coeffs.to_vec()))
     }
+}
 
-    fn constraint_distance(constraint: &ConstraintType, point: &GA3) -> f64 {
-        match constraint {
-            ConstraintType::Magnitude(target) => (point.magnitude() - target).abs(),
-            ConstraintType::Scalar(target) => (point.get(0) - target).abs(),
-            ConstraintType::PureVector => {
-                let s = point.get(0);
-                let b12 = point.get(3);
-                let b13 = point.get(5);
-                let b23 = point.get(6);
-                let tri = point.get(7);
-                (s * s + b12 * b12 + b13 * b13 + b23 * b23 + tri * tri).sqrt()
-            }
-            ConstraintType::PureBivector => {
-                let s = point.get(0);
-                let v1 = point.get(1);
-                let v2 = point.get(2);
-                let v3 = point.get(4);
-                let tri = point.get(7);
-                (s * s + v1 * v1 + v2 * v2 + v3 * v3 + tri * tri).sqrt()
-            }
-        }
+/// Zero samples verify nothing: an error, not a report.
+fn require_samples(samples: usize) -> Result<(), JsValue> {
+    if samples == 0 {
+        return Err(JsValue::from_str(
+            "sample count must be at least 1: zero samples verify nothing",
+        ));
     }
-
-    fn project_internal(&self, point: &GA3) -> GA3 {
-        let mut result = point.clone();
-        for _ in 0..10 {
-            let mut changed = false;
-            for constraint in &self.constraints {
-                if Self::constraint_distance(constraint, &result) >= self.tolerance {
-                    result = Self::project_constraint(constraint, &result);
-                    changed = true;
-                }
-            }
-            if !changed {
-                break;
-            }
-        }
-        result
-    }
-
-    fn project_constraint(constraint: &ConstraintType, point: &GA3) -> GA3 {
-        match constraint {
-            ConstraintType::Magnitude(target) => {
-                let mag = point.magnitude();
-                if mag > 1e-10 {
-                    point * (*target / mag)
-                } else {
-                    point.clone()
-                }
-            }
-            ConstraintType::Scalar(target) => {
-                let mut coeffs: Vec<f64> = (0..8).map(|i| point.get(i)).collect();
-                if let Some(scalar) = coeffs.get_mut(0) {
-                    *scalar = *target;
-                }
-                GA3::from_coefficients(coeffs)
-            }
-            ConstraintType::PureVector => {
-                // Keep only vector components (e1, e2, e3 at indices 1, 2, 4)
-                GA3::from_coefficients(vec![
-                    0.0,
-                    point.get(1),
-                    point.get(2),
-                    0.0,
-                    point.get(4),
-                    0.0,
-                    0.0,
-                    0.0,
-                ])
-            }
-            ConstraintType::PureBivector => {
-                // Keep only bivector components (e12, e13, e23 at indices 3, 5, 6)
-                GA3::from_coefficients(vec![
-                    0.0,
-                    0.0,
-                    0.0,
-                    point.get(3),
-                    0.0,
-                    point.get(5),
-                    point.get(6),
-                    0.0,
-                ])
-            }
-        }
-    }
+    Ok(())
 }
 
 /// Create the unit sphere manifold (pure vectors with magnitude 1)
@@ -486,17 +401,22 @@ pub fn rotor_manifold() -> Manifold {
 /// Run an impossible invariant test
 ///
 /// The check function should return a boolean (true = pass, false = fail).
-/// This will run the check `samples` times and fail if ANY invocation fails.
+/// This will run the check `samples` times; `verified` is `true` when no
+/// sample failed — the rule of `Invariant::verify` in Rust for this
+/// category.
 /// # Errors
 ///
-/// Returns a `JsValue` when the check callback throws, or when any sample
-/// of the "impossible" invariant fails.
+/// Returns a `JsValue` when the check callback throws, when `samples` is
+/// zero (zero samples verify nothing — review round 5, R5.18: this
+/// returned a report with `verified: true` and `failureRate: NaN`), or
+/// when any sample of the "impossible" invariant fails.
 #[wasm_bindgen(js_name = testImpossible)]
 pub fn test_impossible(
     name: &str,
     check: &Function,
     samples: usize,
 ) -> Result<InvariantTestReport, JsValue> {
+    require_samples(samples)?;
     let mut failures = 0;
 
     for _ in 0..samples {
@@ -523,11 +443,16 @@ pub fn test_impossible(
 /// Run a rare invariant test with probability bound
 ///
 /// The check function should return a boolean (true = pass, false = fail).
-/// This will run the check `samples` times and fail if failure rate exceeds bound.
+/// This will run the check `samples` times. `verified` is the estimator's
+/// verdict on the bound — amari-flynn's Monte Carlo check, exactly what
+/// `RareInvariant::verify_probabilistic` reports in Rust
+/// (`cliffy_test::invariants::rare_bound_is_verified`) — and not `failureRate <=
+/// bound`: by that rule one clean sample verified any bound (review round
+/// 5, R5.18). `failureRate` is reported for whoever wants the raw count.
 /// # Errors
 ///
-/// Returns a `JsValue` when the check callback throws, or when the observed
-/// failure rate exceeds the declared probability bound.
+/// Returns a `JsValue` when the check callback throws, or when `samples`
+/// is zero (zero samples verify nothing).
 #[wasm_bindgen(js_name = testRare)]
 pub fn test_rare(
     name: &str,
@@ -535,6 +460,7 @@ pub fn test_rare(
     check: &Function,
     samples: usize,
 ) -> Result<InvariantTestReport, JsValue> {
+    require_samples(samples)?;
     let mut failures = 0;
 
     for _ in 0..samples {
@@ -554,7 +480,11 @@ pub fn test_rare(
         samples,
         failures,
         failure_rate,
-        verified: failure_rate <= probability_bound,
+        verified: cliffy_test::invariants::rare_bound_is_verified(
+            samples,
+            failures,
+            probability_bound,
+        ),
     })
 }
 
@@ -666,7 +596,7 @@ pub fn assert_magnitude(coeffs: &[f64], expected: f64, tolerance: f64) -> TestRe
     }
 
     let point = GA3::from_coefficients(coeffs.to_vec());
-    let actual = point.magnitude();
+    let actual = point.coefficient_norm();
     let diff = (actual - expected).abs();
 
     if diff < tolerance {
@@ -691,11 +621,110 @@ pub fn assert_zero(coeffs: &[f64], tolerance: f64) -> TestResult {
     }
 
     let point = GA3::from_coefficients(coeffs.to_vec());
-    let mag = point.magnitude();
+    let mag = point.coefficient_norm();
 
     if mag < tolerance {
         TestResult::pass()
     } else {
         TestResult::fail_with_distance(mag, "Value should be zero")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A projection lands ON the manifold, at any scale. The copy this
+    // was divided by `coefficient_norm`, which overflows for `(MAX, MAX,
+    // 0)` — the projection was the zero vector, off the sphere — and
+    // underflows to `0` for a `1e-200` point, which came back unprojected.
+    // (Round 2, R2.8.) Through the public surface, as JS sees it.
+    #[test]
+    fn magnitude_projection_lands_on_the_manifold_at_any_scale() {
+        let at = |target: f64| Manifold::new("m").with_magnitude(target);
+        let coeffs = |g: &GA3| -> Vec<f64> { (0..8).map(|i| g.get(i)).collect() };
+
+        let huge = vec![0.0, f64::MAX, f64::MAX, 0.0, 0.0, 0.0, 0.0, 0.0];
+        let projected = GA3::from_coefficients(at(5.0).project(&huge));
+        assert!((projected.coefficient_norm() - 5.0).abs() < 1e-9);
+
+        let tiny = vec![0.0, 1e-200, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        let projected = GA3::from_coefficients(at(1.0).project(&tiny));
+        assert!((projected.coefficient_norm() - 1.0).abs() < 1e-9);
+
+        assert_eq!(
+            at(5.0).project(&coeffs(&GA3::zero())),
+            coeffs(&GA3::zero()),
+            "nothing to project"
+        );
+
+        let sphere = unit_sphere();
+        let point = GA3::from_coefficients(vec![0.0, f64::MAX, f64::MAX, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        assert!(sphere.contains(&sphere.project(&coeffs(&point))));
+        assert!(sphere.contains(&sphere.project(&[0.0, 1e-200, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])));
+    }
+
+    // Round 4, R4.6–R4.7: a `NaN` in a slot no constraint reads measured
+    // distance `0`, was contained and verified `Pass` — on a pure-vector
+    // manifold, and on one with no constraint; and the scale factor
+    // `target / norm` overflowed to `inf` for `0.5` at target `1e308`
+    // (`[NaN, inf, NaN, …]`, where `[0, 1e308, 0, …]` is representable)
+    // and was subnormal for `MAX` at target `1e-8` (`9.999999939225289e-9`).
+    #[test]
+    fn a_non_finite_coefficient_fails_every_manifold_and_a_magnitude_projection_is_exact() {
+        let nan = [0.0, f64::NAN, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        for manifold in [
+            Manifold::new("none"),
+            Manifold::new("vector").with_pure_vector(),
+            Manifold::new("scalar").with_scalar(0.0),
+        ] {
+            assert!(manifold.distance(&nan).is_nan(), "{}", manifold.inner.name);
+            assert!(!manifold.contains(&nan), "{}", manifold.inner.name);
+            let result = manifold.verify(&nan);
+            assert!(result.is_fail(), "{}", manifold.inner.name);
+            assert_eq!(result.error().unwrap().distance(), f64::INFINITY);
+        }
+
+        let large = Manifold::new("large").with_magnitude(1e308);
+        assert_eq!(
+            large.project(&[0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+            vec![0.0, 1e308, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        );
+        assert!(large.contains(&[0.0, 1e308, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]));
+        let small = Manifold::new("small").with_magnitude(1e-8);
+        assert_eq!(
+            small.project(&[0.0, f64::MAX, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+            vec![0.0, 1e-8, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        );
+    }
+
+    // Round 3, R3.1–R3.2: the fallback multiplied by `1.0 / largest`, which
+    // is `inf` for a subnormal `largest`, and the `f64::max` reduction
+    // dropped NaN — a NaN point measured distance `0` and verified `Pass`.
+    #[test]
+    fn subnormal_projection_is_finite_and_non_finite_points_fail() {
+        let sphere = unit_sphere();
+        for magnitude in [f64::from_bits(1), 1e-309] {
+            let projected = sphere.project(&[0.0, magnitude, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+            assert_eq!(
+                projected,
+                vec![0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                "{magnitude:e}"
+            );
+            assert!(sphere.contains(&projected), "{magnitude:e}");
+            assert!(sphere.verify(&projected).is_pass(), "{magnitude:e}");
+        }
+
+        let nan = [0.0, f64::NAN, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        assert!(!sphere.contains(&nan));
+        assert!(sphere.distance(&nan).is_nan());
+        let result = sphere.verify(&nan);
+        assert!(result.is_fail());
+        let error = result.error().expect("a failure carries its error");
+        assert_eq!(error.distance(), f64::INFINITY);
+
+        let inf = [0.0, f64::INFINITY, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        assert!(!sphere.contains(&inf));
+        assert!(sphere.verify(&inf).is_fail());
     }
 }

@@ -22,6 +22,23 @@ fn gen_f64_range(g: &mut Gen, min: f64, max: f64) -> f64 {
     normalized.mul_add(max - min, min)
 }
 
+/// Scale to unit COEFFICIENT norm; zero for the exact zero element.
+///
+/// amari-core 0.25 removed the indefinite-metric `Multivector::normalize`
+/// (CORE-07: a null blade would divide by ~0 and the 1e-14 prune made the
+/// result scale-dependent). For the GA3 generators here — vectors and
+/// bivectors in Cl(3,0,0), where coefficient norm and metric magnitude
+/// coincide — this explicit form is the faithful replacement and never
+/// prunes: the callers' own magnitude guards decide what is "too small".
+fn unit_coefficient(mv: &GA3) -> GA3 {
+    let norm = mv.coefficient_norm();
+    if norm > 0.0 {
+        mv * (1.0 / norm)
+    } else {
+        GA3::zero()
+    }
+}
+
 /// Generate an arbitrary GA3 multivector
 pub fn arbitrary_ga3(g: &mut Gen) -> GA3 {
     let coeffs: Vec<f64> = vec![
@@ -54,10 +71,10 @@ pub fn arbitrary_unit_vector(g: &mut Gen) -> GA3 {
             gen_f64_range(g, -1.0, 1.0),
             gen_f64_range(g, -1.0, 1.0),
         );
-        let mag = v.magnitude();
+        let mag = v.coefficient_norm();
         if mag > 0.1 {
             // Avoid division by very small numbers
-            return v.normalize().unwrap_or_else(GA3::zero);
+            return unit_coefficient(&v);
         }
     }
 }
@@ -77,10 +94,10 @@ pub fn arbitrary_rotor(g: &mut Gen) -> GA3 {
     let by: f64 = gen_f64_range(g, -1.0, 1.0);
     let bz: f64 = gen_f64_range(g, -1.0, 1.0);
     let b = bivector(bx, by, bz);
-    let b_mag = b.magnitude();
+    let b_mag = b.coefficient_norm();
 
     if b_mag > 0.1 {
-        let b_unit = b.normalize().unwrap_or_else(GA3::zero);
+        let b_unit = unit_coefficient(&b);
 
         // Rotor = cos(θ/2) + sin(θ/2) * B
         let scalar_part = GA3::scalar(half_angle.cos());
@@ -114,7 +131,7 @@ impl Arbitrary for ArbitraryGA3 {
     fn shrink(&self) -> Box<dyn Iterator<Item = Self>> {
         // Shrink by reducing magnitude
         let mv = self.0.clone();
-        let mag = mv.magnitude();
+        let mag = mv.coefficient_norm();
         if mag < 0.01 {
             Box::new(std::iter::empty())
         } else {
@@ -175,7 +192,7 @@ mod tests {
         let mut gen = Gen::new(10);
         for _ in 0..10 {
             let v = arbitrary_unit_vector(&mut gen);
-            let mag = v.magnitude();
+            let mag = v.coefficient_norm();
             assert!((mag - 1.0).abs() < 1e-10, "Unit vector magnitude: {mag}");
         }
     }
@@ -197,7 +214,7 @@ mod tests {
         // convention the macro type-checks against.
         #[allow(clippy::needless_pass_by_value)]
         fn prop_magnitude_positive(v: ArbitraryVector) -> bool {
-            v.0.magnitude() >= 0.0
+            v.0.coefficient_norm() >= 0.0
         }
 
         quickcheck::quickcheck(prop_magnitude_positive as fn(ArbitraryVector) -> bool);

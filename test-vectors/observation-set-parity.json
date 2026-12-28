@@ -1002,6 +1002,219 @@
     {
       "expected": {
         "rotor_consensus": {
+          "w": 0.33906580896273614,
+          "x": 0.8516806332604036,
+          "y": 0.39959288797675524,
+          "z": 0.0
+        },
+        "scalar_mean": null,
+        "vector_mean": null
+      },
+      "name": "rotor_scale_invariant",
+      "observations": [
+        {
+          "clock": {
+            "clocks": {}
+          },
+          "grant_ref": null,
+          "participant_id": "aaaa0000-0000-0000-0000-000000000001",
+          "payload": {
+            "Rotor": {
+              "w": 0.0,
+              "x": 1.7976931348623157e+308,
+              "y": 1.7976931348623157e+308,
+              "z": 0.0
+            }
+          },
+          "seq": 0
+        },
+        {
+          "clock": {
+            "clocks": {}
+          },
+          "grant_ref": null,
+          "participant_id": "aaaa0000-0000-0000-0000-000000000001",
+          "payload": {
+            "Rotor": {
+              "w": 0.0,
+              "x": 0.0,
+              "y": 0.0,
+              "z": 0.0
+            }
+          },
+          "seq": 1
+        },
+        {
+          "clock": {
+            "clocks": {}
+          },
+          "grant_ref": null,
+          "participant_id": "bbbb0000-0000-0000-0000-000000000002",
+          "payload": {
+            "Rotor": {
+              "w": 0.0,
+              "x": 1e-200,
+              "y": 0.0,
+              "z": 0.0
+            }
+          },
+          "seq": 0
+        },
+        {
+          "clock": {
+            "clocks": {}
+          },
+          "grant_ref": null,
+          "participant_id": "cccc0000-0000-0000-0000-000000000003",
+          "payload": {
+            "Rotor": {
+              "w": 0.6,
+              "x": 0.8,
+              "y": 0.0,
+              "z": 0.0
+            }
+          },
+          "seq": 0
+        }
+      ],
+      "permutations": [
+        [
+          {
+            "clock": {
+              "clocks": {}
+            },
+            "grant_ref": null,
+            "participant_id": "aaaa0000-0000-0000-0000-000000000001",
+            "payload": {
+              "Rotor": {
+                "w": 0.0,
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              }
+            },
+            "seq": 1
+          },
+          {
+            "clock": {
+              "clocks": {}
+            },
+            "grant_ref": null,
+            "participant_id": "cccc0000-0000-0000-0000-000000000003",
+            "payload": {
+              "Rotor": {
+                "w": 0.6,
+                "x": 0.8,
+                "y": 0.0,
+                "z": 0.0
+              }
+            },
+            "seq": 0
+          },
+          {
+            "clock": {
+              "clocks": {}
+            },
+            "grant_ref": null,
+            "participant_id": "bbbb0000-0000-0000-0000-000000000002",
+            "payload": {
+              "Rotor": {
+                "w": 0.0,
+                "x": 1e-200,
+                "y": 0.0,
+                "z": 0.0
+              }
+            },
+            "seq": 0
+          },
+          {
+            "clock": {
+              "clocks": {}
+            },
+            "grant_ref": null,
+            "participant_id": "aaaa0000-0000-0000-0000-000000000001",
+            "payload": {
+              "Rotor": {
+                "w": 0.0,
+                "x": 1.7976931348623157e+308,
+                "y": 1.7976931348623157e+308,
+                "z": 0.0
+              }
+            },
+            "seq": 0
+          }
+        ],
+        [
+          {
+            "clock": {
+              "clocks": {}
+            },
+            "grant_ref": null,
+            "participant_id": "aaaa0000-0000-0000-0000-000000000001",
+            "payload": {
+              "Rotor": {
+                "w": 0.0,
+                "x": 1.7976931348623157e+308,
+                "y": 1.7976931348623157e+308,
+                "z": 0.0
+              }
+            },
+            "seq": 0
+          },
+          {
+            "clock": {
+              "clocks": {}
+            },
+            "grant_ref": null,
+            "participant_id": "cccc0000-0000-0000-0000-000000000003",
+            "payload": {
+              "Rotor": {
+                "w": 0.6,
+                "x": 0.8,
+                "y": 0.0,
+                "z": 0.0
+              }
+            },
+            "seq": 0
+          },
+          {
+            "clock": {
+              "clocks": {}
+            },
+            "grant_ref": null,
+            "participant_id": "bbbb0000-0000-0000-0000-000000000002",
+            "payload": {
+              "Rotor": {
+                "w": 0.0,
+                "x": 1e-200,
+                "y": 0.0,
+                "z": 0.0
+              }
+            },
+            "seq": 0
+          },
+          {
+            "clock": {
+              "clocks": {}
+            },
+            "grant_ref": null,
+            "participant_id": "aaaa0000-0000-0000-0000-000000000001",
+            "payload": {
+              "Rotor": {
+                "w": 0.0,
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              }
+            },
+            "seq": 1
+          }
+        ]
+      ]
+    },
+    {
+      "expected": {
+        "rotor_consensus": {
           "w": 0.9233805168766387,
           "x": 0.10259783520851541,
           "y": 0.20519567041703082,

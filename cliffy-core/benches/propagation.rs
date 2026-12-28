@@ -52,8 +52,7 @@ fn map_chain(c: &mut Criterion) {
         };
         // Sink subscription keeps the chain live and observable.
         let ticks = Rc::new(Cell::new(0u64));
-        let sink_ticks = ticks.clone();
-        let sink = tail.subscribe(move |_| sink_ticks.set(sink_ticks.get().saturating_add(1)));
+        let sink = tail.subscribe(move |_| ticks.set(ticks.get().saturating_add(1)));
 
         group.throughput(Throughput::Elements(depth as u64));
         group.bench_with_input(BenchmarkId::from_parameter(depth), &depth, |b, _| {

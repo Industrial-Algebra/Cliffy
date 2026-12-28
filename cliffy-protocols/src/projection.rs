@@ -109,9 +109,12 @@ pub fn vector_mean(set: &ObservationSet) -> Option<VectorObservation> {
 /// unit quaternions (Markley et al. 2007). The result is sign-canonicalized
 /// (`w ≥ 0`) so equal sets produce bit-identical rotors on every replica.
 ///
-/// `None` when the set holds no usable rotor observations (none present, or
-/// all degenerate below the 1e-12 normalization floor — skipped, never
-/// fabricate).
+/// `None` when the set holds no usable rotor observations: none present,
+/// or all degenerate ([`RotorObservation::is_degenerate`]: zero,
+/// non-finite, or a computed norm below the `1e-12` floor). Skipped, never
+/// fabricated. Observations are quaternions up to scale and are normalized
+/// robustly — `(0, MAX, MAX, 0)` is a 180° turn, where the naive norm
+/// overflows and used to turn it into the identity rotor.
 ///
 /// # Weights
 ///
@@ -145,15 +148,10 @@ pub fn rotor_consensus_with_weights(
         let ObservationPayload::Rotor(rotor) = observation.payload else {
             continue;
         };
-        let norm = rotor.norm();
-        if norm < 1e-12 {
-            continue; // degenerate: skip, never fabricate
-        }
-        let unit = RotorObservation {
-            w: rotor.w / norm,
-            x: rotor.x / norm,
-            y: rotor.y / norm,
-            z: rotor.z / norm,
+        // Degenerate — zero, non-finite, or below the normalization floor:
+        // skip, never fabricate. Anything else is a rotation, at any scale.
+        let Some(unit) = rotor.as_unit() else {
+            continue;
         };
         let reference = *reference.get_or_insert(unit);
         let aligned = if reference.dot(&unit) < 0.0 {
@@ -182,29 +180,13 @@ pub fn rotor_consensus_with_weights(
     // Pass 3: dominant eigenvector, deterministic tie-break, sign canon.
     let (eigenvalues, eigenvectors) = jacobi_eigen_4(m);
     let dominant = dominant_eigenvalue_index(&eigenvalues);
-    let mut result = RotorObservation {
+    let result = RotorObservation {
         w: eigenvectors[0][dominant],
         x: eigenvectors[1][dominant],
         y: eigenvectors[2][dominant],
         z: eigenvectors[3][dominant],
     };
-    let norm = result.norm();
-    if norm < 1e-12 {
-        return None;
-    }
-    result.w /= norm;
-    result.x /= norm;
-    result.y /= norm;
-    result.z /= norm;
-    if result.w < 0.0 || (result.w == 0.0 && result.x + result.y + result.z < 0.0) {
-        result = RotorObservation {
-            w: -result.w,
-            x: -result.x,
-            y: -result.y,
-            z: -result.z,
-        };
-    }
-    Some(result)
+    Some(result.as_unit()?.canonical())
 }
 #[cfg(test)]
 mod tests {
@@ -213,6 +195,236 @@ mod tests {
     // f64 constants — approximations would defeat the point.
 
     use super::*;
+
+    // The typed rotor is the exponential image of the observation's angle
+    // and axis — amari 0.25 has no component-wise rotor constructor — so it
+    // reproduces the consensus of the same single observation to within
+    // `TYPED_ROTOR_TOLERANCE`, never bit for bit — as rotations, on the
+    // raw output: its sign is not promised, and at the hemisphere boundary
+    // the two representatives can differ by every sign. (Review round 3,
+    // R3.7: the bound used to be "one ulp"; `(1, 2, 3, 1)` is five ulps
+    // off. R3.6: `(1, 5e-13, 0, 0)` came back the identity. Round 4, R4.5
+    // and R4.8: compared as canonical representatives, `(1e-16, -1, 0, 0)`
+    // was `2.0` off; the test used to canonicalize the output before
+    // looking at it, so could not see what it promised.)
+    #[test]
+    fn typed_rotor_reproduces_the_consensus_within_the_bound() {
+        let cases = [
+            (0.0, 1.0, 0.0, 0.0),
+            (1.0, 1.0, 0.0, 0.0),
+            (0.6, 0.8, 0.0, 0.0),
+            (0.0, f64::MAX, f64::MAX, 0.0),
+            (0.0, 1e200, 1e200, 0.0),
+            (0.3, -0.4, 0.5, 0.7),
+            (0.9, 0.1, 0.2, 0.3),
+            (1.0, 5e-9, 0.0, 0.0),
+            // Round 3: nontrivial, the other hemisphere, and tiny.
+            (1.0, 2.0, 3.0, 1.0),
+            (1.0, 9.0, 1.0, 5.0),
+            (-1.0, 1.0, 0.0, 0.0),
+            (-0.5, -0.5, -0.5, -0.5),
+            (0.0, -1.0, 0.0, 0.0),
+            (0.0, 0.0, 0.0, -1.0),
+            (0.0, -1.0, -1.0, 0.0),
+            (1.0, 5e-13, 0.0, 0.0),
+            (1.0, 0.0, 0.0, -5e-13),
+            // Round 4, R4.5: at the hemisphere boundary. The eigensolver
+            // rounds a scalar this small to zero, and its hemisphere rule
+            // then picks the other representative; a zero axis sum breaks
+            // no tie. Same rotation, sign apart.
+            (1e-16, -1.0, 0.0, 0.0),
+            (-1e-16, 1.0, 0.0, 0.0),
+            (0.0, 1.0, -1.0, 0.0),
+            (0.0, -1.0, 1.0, 0.0),
+            (0.0, 1.0, -2.0, 1.0),
+            (0.0, 1.0, 1.0, -2.0),
+            // Round 4, R4.8: exact half-turns, whose typed scalar is the
+            // roundoff of `cos(π/2)` and may be negative.
+            (0.0, 1.0, 1.0, 1.0),
+            (0.0, 1.0, 1.0, 4.0),
+            (0.0, 1.0, 2.0, 3.0),
+        ];
+        for (w, x, y, z) in cases {
+            let q = RotorObservation { w, x, y, z };
+            let typed = from_amari_rotor(&q.to_amari_rotor().expect("a rotation"));
+            let mut set = ObservationSet::new();
+            set.insert(Observation::new_rotor(Uuid::nil(), 0, q));
+            let consensus = rotor_consensus(&set).expect("a rotation");
+            let distance = typed.rotation_distance(consensus);
+            assert!(
+                distance <= RotorObservation::TYPED_ROTOR_TOLERANCE,
+                "({w:?}, {x:?}, {y:?}, {z:?}): typed {typed:?}, consensus {consensus:?}, {} eps",
+                distance / f64::EPSILON
+            );
+        }
+    }
+
+    // A present axis is a rotation, at any size (review round 3, R3.6):
+    // `(1, 5e-13, 0, 0)` is `1e-12` radians about `e1`, and amari carries
+    // it exactly — down to the smallest subnormal, on every axis. It used
+    // to come back the identity.
+    #[test]
+    fn small_rotations_are_preserved_to_the_smallest_subnormal() {
+        for x in [5e-13, 1e-14, 1e-20, 1e-300, f64::from_bits(1)] {
+            for (w, xc, yc, zc, axis) in [
+                (1.0, x, 0.0, 0.0, "x"),
+                (1.0, 0.0, x, 0.0, "y"),
+                (1.0, 0.0, 0.0, x, "z"),
+            ] {
+                let q = RotorObservation {
+                    w,
+                    x: xc,
+                    y: yc,
+                    z: zc,
+                };
+                let typed = from_amari_rotor(&q.to_amari_rotor().expect("a rotation"));
+                assert_eq!(typed.w, 1.0, "{axis} = {x:e}");
+                assert_eq!(typed.x, xc, "{axis} = {x:e}");
+                assert_eq!(typed.y, yc, "{axis} = {x:e}");
+                assert_eq!(typed.z, zc, "{axis} = {x:e}");
+            }
+        }
+    }
+
+    /// Uniform in `[-0.5, 0.5)`, from a fixed seed: 52 bits of the state
+    /// as the fraction of a number in `[1, 2)`. (It was 53 bits OR-ed into
+    /// the exponent field, which put the top bit of the draw in the
+    /// exponent and half the draws outside the interval — review round 4,
+    /// R4.9. The sweep asserts the range now.)
+    fn uniform(state: &mut u64) -> f64 {
+        *state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        f64::from_bits((*state >> 12) | (0x3ff0_0000_0000_0000)) - 1.5
+    }
+
+    /// One measurement of the typed conversion against the consensus:
+    /// `draws` random observations at each magnitude `2^k`, `k = -300..=300`,
+    /// each coefficient uniform in `[-0.5 + shift, 0.5 + shift) · 2^k`; the
+    /// worst rotation distance and the counts.
+    struct Sweep {
+        compared: usize,
+        degenerate: usize,
+        worst: f64,
+    }
+
+    fn sweep(draws: usize, shift: f64) -> Sweep {
+        let mut state = 0x9E37_79B9_7F4A_7C15;
+        let mut result = Sweep {
+            compared: 0,
+            degenerate: 0,
+            worst: 0.0,
+        };
+        for k in -300..=300 {
+            let magnitude = 2f64.powi(k);
+            for _ in 0..draws {
+                let mut draw = || (uniform(&mut state) + shift) * magnitude;
+                let q = RotorObservation {
+                    w: draw(),
+                    x: draw(),
+                    y: draw(),
+                    z: draw(),
+                };
+                let mut set = ObservationSet::new();
+                set.insert(Observation::new_rotor(Uuid::nil(), 0, q));
+                let consensus = rotor_consensus(&set);
+                if q.is_degenerate() {
+                    assert!(
+                        consensus.is_none(),
+                        "the consensus agrees that {q:?} is degenerate"
+                    );
+                    assert!(q.to_amari_rotor().is_none(), "{q:?} is degenerate");
+                    result.degenerate += 1;
+                    continue;
+                }
+                let typed = from_amari_rotor(&q.to_amari_rotor().expect("a rotation"));
+                let consensus = consensus.expect("a rotation");
+                result.worst = result.worst.max(typed.rotation_distance(consensus));
+                result.compared += 1;
+            }
+        }
+        result
+    }
+
+    // The bound holds away from the structured cases: 200 random
+    // observations drawn at each magnitude `2^k`, `k = -300..=300`, each
+    // coefficient uniform in `[-0.5, 0.5) · 2^k`, both hemispheres, as
+    // rotations. Below about `2^-40` they are degenerate — under
+    // `NORMALIZATION_FLOOR`, `None` from the conversion and the consensus
+    // alike — and skipped, explicitly, with the number actually compared
+    // asserted. (Review round 3, R3.7; round 4, R4.5 and R4.9.)
+    //
+    // The draw is uniform in `[-0.5, 0.5)` — asserted, not assumed. The
+    // round-4 sampler OR-ed 53 bits into the exponent field, which put the
+    // top bit of the draw in the exponent: its values lay in `[-1, 0.5)`
+    // before the shift, with none in `[0.5, 2.5)` (review round 5, R5.17:
+    // this comment said the opposite).
+    #[test]
+    fn typed_rotor_sweep_stays_within_the_bound() {
+        let mut state = 0x9E37_79B9_7F4A_7C15;
+        let (mut least, mut most) = (f64::INFINITY, f64::NEG_INFINITY);
+        for _ in 0..10_000 {
+            let u = uniform(&mut state);
+            least = least.min(u);
+            most = most.max(u);
+        }
+        assert!(
+            (-0.5..0.5).contains(&least) && (-0.5..0.5).contains(&most),
+            "draws in [{least:e}, {most:e}]"
+        );
+        assert!(
+            least < -0.49 && most > 0.49,
+            "the draw covers the interval: [{least:e}, {most:e}]"
+        );
+
+        let Sweep {
+            compared,
+            degenerate,
+            worst,
+        } = sweep(200, 0.0);
+        println!(
+            "sweep: {compared} compared, {degenerate} degenerate, worst {:.2} eps",
+            worst / f64::EPSILON
+        );
+        assert!(compared >= 50_000, "{compared} observations compared");
+        assert!(
+            worst <= RotorObservation::TYPED_ROTOR_TOLERANCE,
+            "worst deviation {worst:e} = {:.2} eps",
+            worst / f64::EPSILON
+        );
+    }
+
+    // The measurements `RotorObservation::TYPED_ROTOR_TOLERANCE`'s doc
+    // cites — the sweep above, with seventeen times the draws and with its
+    // interval shifted — so that they are one command in the tree and not
+    // a reviewer's scratch file (review round 5, Q8). Ignored by default:
+    // ten minutes in the test profile, eighty seconds with `--release`. Each is asserted against the bound, and printed:
+    //
+    //     cargo test --release -p cliffy-protocols --lib typed_rotor_sweep_measurements -- --ignored --nocapture
+    //
+    // The printed worsts are measurements, not pins: they depend on the
+    // platform's `atan2`, `sin` and `cos` by an ulp.
+    #[test]
+    #[ignore = "a measurement, ten minutes (eighty seconds with --release); see the doc of TYPED_ROTOR_TOLERANCE"]
+    fn typed_rotor_sweep_measurements() {
+        for (draws, shift) in [(200, 0.0), (3_400, 0.0), (3_400, 0.75), (3_400, -0.25)] {
+            let Sweep {
+                compared,
+                worst,
+                degenerate,
+            } = sweep(draws, shift);
+            println!(
+                "draws={draws} shift={shift} compared={compared} degenerate={degenerate} worst {:.4} eps",
+                worst / f64::EPSILON
+            );
+            assert!(
+                worst <= RotorObservation::TYPED_ROTOR_TOLERANCE,
+                "draws={draws} shift={shift}: worst deviation {worst:e} = {:.4} eps",
+                worst / f64::EPSILON
+            );
+        }
+    }
+
     use amari_core::Vector;
 
     const SQRT2_2: f64 = std::f64::consts::FRAC_1_SQRT_2;
@@ -240,9 +452,11 @@ mod tests {
             let rotor = Rotor::from_axis_angle(
                 &Vector::<3, 0, 0>::from_components(axis[0], axis[1], axis[2]),
                 std::f64::consts::FRAC_PI_2,
-            );
-            let got =
-                v3(&rotor.apply_to_vector(&Vector::<3, 0, 0>::from_components(1.0, 0.0, 0.0)));
+            )
+            .expect("unit axis is normalizable");
+            let got = v3(&rotor
+                .apply_to_vector(&Vector::<3, 0, 0>::from_components(1.0, 0.0, 0.0))
+                .expect("rotor application yields a pure vector"));
             let (ex, ey, ez) = expected;
             assert!(
                 (got.0 - ex).abs() < 1e-12
@@ -268,7 +482,8 @@ mod tests {
             let rotor = Rotor::from_axis_angle(
                 &Vector::<3, 0, 0>::from_components(axis[0], axis[1], axis[2]),
                 std::f64::consts::FRAC_PI_2,
-            );
+            )
+            .expect("unit axis is normalizable");
             let q = from_amari_rotor(&rotor);
             assert!((q.w - hamilton.0).abs() < 1e-12, "axis {name}: w = {}", q.w);
             assert!((q.x - hamilton.1).abs() < 1e-12, "axis {name}: x = {}", q.x);
@@ -284,13 +499,15 @@ mod tests {
         let axis = Vector::<3, 0, 0>::from_components(1.0, 2.0, -0.5);
         for angle_deg in [0.0f64, 17.0, 45.0, 90.0, 179.0, 244.0, 359.0] {
             let angle = angle_deg.to_radians();
-            let original = Rotor::from_axis_angle(&axis, angle);
-            let roundtripped = from_amari_rotor(&original).to_amari_rotor();
+            let original = Rotor::from_axis_angle(&axis, angle).expect("axis is normalizable");
+            let roundtripped = from_amari_rotor(&original)
+                .to_amari_rotor()
+                .expect("a unit rotor observation converts");
 
             let v = Vector::<3, 0, 0>::from_components(0.3, -1.2, 2.0);
             let (a, b) = (
-                v3(&original.apply_to_vector(&v)),
-                v3(&roundtripped.apply_to_vector(&v)),
+                v3(&original.apply_to_vector(&v).expect("pure vector")),
+                v3(&roundtripped.apply_to_vector(&v).expect("pure vector")),
             );
             assert!(
                 (a.0 - b.0).abs() < 1e-10 && (a.1 - b.1).abs() < 1e-10 && (a.2 - b.2).abs() < 1e-10,
@@ -311,6 +528,55 @@ mod tests {
 
     use crate::observation::ObservationSet;
     use uuid::Uuid;
+
+    // "Degenerate: skip, never fabricate": what carries no rotation is
+    // skipped — a NaN component used to poison the eigen-mean. And a
+    // rotation at any scale is a rotation: `(0, MAX, MAX, 0)` has naive
+    // norm `inf`; dividing by it gave a zero quaternion and the consensus
+    // returned the identity rotor from an observation carrying a 180° turn.
+    #[test]
+    fn consensus_skips_the_degenerate_and_normalizes_the_rest() {
+        let nan = quat(f64::NAN, 0.0, 0.0, 1.0);
+        let infinite = quat(f64::INFINITY, 0.0, 0.0, 0.0);
+        let zero = quat(0.0, 0.0, 0.0, 0.0);
+        assert!(rotor_consensus(&rotor_set(&[(1, nan)])).is_none());
+        assert!(rotor_consensus(&rotor_set(&[(1, infinite)])).is_none());
+        assert!(rotor_consensus(&rotor_set(&[(1, zero)])).is_none());
+
+        let good = quat(
+            std::f64::consts::FRAC_1_SQRT_2,
+            std::f64::consts::FRAC_1_SQRT_2,
+            0.0,
+            0.0,
+        );
+        let expected = rotor_consensus(&rotor_set(&[(1, good)])).expect("one good rotor");
+        let untouched =
+            rotor_consensus(&rotor_set(&[(1, good), (2, nan), (3, infinite), (4, zero)]))
+                .expect("the good rotor survives");
+        assert_same_rotation(expected, untouched, "degenerate observations are skipped");
+        assert_eq!(
+            [untouched.w, untouched.x, untouched.y, untouched.z].map(f64::to_bits),
+            [expected.w, expected.x, expected.y, expected.z].map(f64::to_bits)
+        );
+
+        // A 180-degree turn about (1, 1, 0)/sqrt(2), at MAX scale: alone it
+        // is itself; with the good rotor it is the Markley mean of the two.
+        let half = std::f64::consts::FRAC_1_SQRT_2;
+        let turn = quat(0.0, f64::MAX, f64::MAX, 0.0);
+        let alone = rotor_consensus(&rotor_set(&[(1, turn)])).expect("a rotation, not a skip");
+        assert_same_rotation(
+            alone,
+            quat(0.0, half, half, 0.0),
+            "MAX-scale 180-degree turn",
+        );
+        let mean = rotor_consensus(&rotor_set(&[(1, good), (2, turn)])).expect("two rotations");
+        let with_good = mean.dot(&good);
+        let with_turn = mean.dot(&quat(0.0, half, half, 0.0));
+        // cos(30°): the two observations are 60° apart in quaternion space.
+        let cos_30 = 0.866_025_403_784_438_6;
+        assert!((with_good - cos_30).abs() < 1e-9, "{with_good}");
+        assert!((with_turn - cos_30).abs() < 1e-9, "{with_turn}");
+    }
 
     fn rotor_set(observations: &[(u64, RotorObservation)]) -> ObservationSet {
         let id = Uuid::new_v4();

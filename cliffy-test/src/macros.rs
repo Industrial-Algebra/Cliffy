@@ -45,7 +45,7 @@
 ///         let r = arbitrary_rotor(&mut gen);
 ///         let rotated = cliffy_test::sandwich(&r, &v);
 ///
-///         let diff = (v.magnitude() - rotated.magnitude()).abs();
+///         let diff = (v.coefficient_norm() - rotated.coefficient_norm()).abs();
 ///         if diff < 1e-6 {
 ///             TestResult::Pass
 ///         } else {
@@ -223,6 +223,14 @@ macro_rules! geometric_test {
 
 /// Verify an invariant and panic with geometric error info on failure
 ///
+/// Asserts that **no sample violated the invariant** — the report's raw
+/// failures — and nothing more. It does not assert that a rare
+/// invariant's probability bound is *verified*: one clean sample violates
+/// nothing and confirms nothing, so this passes where the report says
+/// `verified: false` (`Inconclusive`). A verified bound is
+/// [`Invariant::verify`](crate::invariants::Invariant::verify)'s report
+/// to read, not this assertion's. (Review round 5, R5.18.)
+///
 /// # Example
 ///
 /// ```rust
@@ -281,8 +289,18 @@ mod tests {
             check: || TestResult::Pass
         };
 
-        let report = inv.verify(100);
+        // 1,000 clean samples: the estimator's upper bound (0.0429 at 95%)
+        // lies below 0.1. The former 100 left it at 0.1358 — `Inconclusive`
+        // — and `verified` was reported anyway, by the raw `0 < 0.1`
+        // comparison (round 2, R2.15). This test is about the macro's wiring;
+        // the verdict rule is pinned in invariants.rs.
+        let report = inv.verify(1000);
         assert!(report.verified);
+        assert_eq!(report.failures, 0);
+        assert_eq!(
+            report.probability_bound.map(f64::to_bits),
+            Some(0.1f64.to_bits())
+        );
     }
 
     #[test]

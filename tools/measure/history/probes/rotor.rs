@@ -1,0 +1,12 @@
+use cliffy_protocols::{observation::{Observation,ObservationSet,RotorObservation as Q},projection::{from_amari_rotor,rotor_consensus}}; use uuid::Uuid;
+const EPS:f64=f64::EPSILON;
+fn norm(a:[f64;4])->f64 {a.iter().map(|d|d*d).sum::<f64>().sqrt()}
+fn max(a:[f64;4])->f64 {a.iter().map(|d|d.abs()).fold(0.,f64::max)}
+fn err(a:Q,b:Q)->[f64;3]{let x=[a.w,a.x,a.y,a.z];let y=[b.w,b.x,b.y,b.z];let z=std::array::from_fn(|i|x[i]-y[i]); let u=std::array::from_fn(|i|x[i]+y[i]);let d=a.rotation_distance(b);assert_eq!(d,max(z).min(max(u)));let chord=norm(z).min(norm(u));let sum=norm(z).max(norm(u));[d/EPS,2.*a.dot(&b).abs().min(1.).acos()/EPS,4.*chord.atan2(sum)/EPS]}
+fn pair(q:Q)->(Q,Q){let mut s=ObservationSet::new();s.insert(Observation::new_rotor(Uuid::nil(),0,q));(from_amari_rotor(&q.to_amari_rotor().unwrap()),rotor_consensus(&s).unwrap())}
+fn main(){for q in [Q{w:1e-16,x:-1.,y:0.,z:0.},Q{w:0.,x:1.,y:-1.,z:0.},Q{w:1.,x:2.,y:3.,z:1.},Q{w:1.,x:5e-13,y:0.,z:0.}]{let(a,b)=pair(q);println!("input {q:?} typed {a:?} consensus {b:?} distance (linf,acos,chord) {:?} signed {:?}",err(a,b),max([a.w-b.w,a.x-b.x,a.y-b.y,a.z-b.z]));}
+let p=Q{w:12.,x:5.,y:0.,z:0.}.as_unit().unwrap();let q=Q{w:1.,x:-3.,y:5.,z:0.}.as_unit().unwrap();println!("p={p:?} q={q:?} dot={} rotation_distance={} inf(p-q)={} inf(p+q)={}",p.dot(&q),p.rotation_distance(q),max([p.w-q.w,p.x-q.x,p.y-q.y,0.]),max([p.w+q.w,p.x+q.x,p.y+q.y,0.]));
+let mut neg=0;let mut worst=0f64; for i in 1..=10 {for j in 1..=10 {for k in 1..=10 {let(a,b)=pair(Q{w:0.,x:i as f64,y:j as f64,z:k as f64}); neg+=usize::from(a.w<0.);worst=worst.max(err(a,b)[0]);}}}println!("half turns: negatives={neg} worst={worst}");
+for (m,shift) in [(200,0.),(3400,0.),(3400,0.75),(3400,-0.25),(500,0.125)]{let mut state=0x9E37_79B9_7F4A_7C15u64;let mut count=0;let mut worst=[0f64;3];let mut w=None;let mut w2=None;let mut n_bad=0;
+for k in -300..=300{let scale=2f64.powi(k);for _ in 0..m {let mut draw=||{if m==500 {state^=state<<13;state^=state>>7;state^=state<<17;}else{state=state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);} (f64::from_bits((state>>12)|0x3ff0000000000000)-(1.5-shift))*scale};let q=Q{w:draw(),x:draw(),y:draw(),z:draw()};if q.as_unit().is_none(){continue}let(a,b)=pair(q);let d=err(a,b);if d[0]>worst[0]{w=Some(q)}if d[1]>worst[1]{w2=Some(q)}n_bad+=usize::from(d[1]>16.); for i in 0..3{worst[i]=worst[i].max(d[i])} count+=1;}}
+println!("draws={m} shift={shift} count={count} worst linf,acos,chord={worst:?}, acos>16={n_bad}, case={w:?}, case2={w2:?}");}}

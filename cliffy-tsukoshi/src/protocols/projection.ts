@@ -13,12 +13,9 @@ import {
   ObservationSet,
   RotorObservation,
   VectorObservation,
+  rotorAsUnit,
 } from './observation.js';
 import { dominantEigenvalueIndex, jacobiEigen4, type Mat4 } from './eigen.js';
-
-function rotorNorm(r: RotorObservation): number {
-  return Math.sqrt(r.w * r.w + r.x * r.x + r.y * r.y + r.z * r.z);
-}
 
 function rotorDot(a: RotorObservation, b: RotorObservation): number {
   return a.w * b.w + a.x * b.x + a.y * b.y + a.z * b.z;
@@ -68,9 +65,11 @@ export function vectorMean(set: ObservationSet): VectorObservation | null {
  * cyclic Jacobi (eigen.ts). The result is sign-canonicalized (w ≥ 0) so
  * equal sets produce bit-identical rotors on every replica.
  *
- * null when the set holds no usable rotor observations (none present, or
- * all degenerate below the 1e-12 normalization floor — skipped, never
- * fabricated).
+ * null when the set holds no usable rotor observations: none present, or
+ * all degenerate (zero, non-finite, or a computed norm below the 1e-12 floor —
+ * skipped, never fabricated). Observations are quaternions up to scale and
+ * are normalized robustly: `(0, MAX, MAX, 0)` is a 180° turn, where the
+ * naive norm overflows and used to turn it into the identity rotor.
  *
  * # Weights
  *
@@ -101,14 +100,9 @@ export function rotorConsensusWithWeights(
   for (const observation of set.entries()) {
     if (!('Rotor' in observation.payload)) continue;
     const rotor = observation.payload.Rotor;
-    const norm = rotorNorm(rotor);
-    if (norm < 1e-12) continue; // degenerate: skip, never fabricate
-    const unit: RotorObservation = {
-      w: rotor.w / norm,
-      x: rotor.x / norm,
-      y: rotor.y / norm,
-      z: rotor.z / norm,
-    };
+    // Degenerate: skip, never fabricate. Anything else is a rotation, at any scale.
+    const unit = rotorAsUnit(rotor);
+    if (unit === null) continue;
     if (reference === null) reference = unit;
     const aligned =
       rotorDot(reference, unit) < 0
@@ -134,14 +128,9 @@ export function rotorConsensusWithWeights(
     y: eigenvectors[2][dominant],
     z: eigenvectors[3][dominant],
   };
-  const norm = rotorNorm(result);
-  if (norm < 1e-12) return null;
-  result = {
-    w: result.w / norm,
-    x: result.x / norm,
-    y: result.y / norm,
-    z: result.z / norm,
-  };
+  const normalized = rotorAsUnit(result);
+  if (normalized === null) return null;
+  result = normalized;
   if (result.w < 0 || (result.w === 0 && result.x + result.y + result.z < 0)) {
     result = { w: -result.w, x: -result.x, y: -result.y, z: -result.z };
   }

@@ -94,35 +94,210 @@ impl RotorObservation {
     }
 
     /// Euclidean norm.
+    ///
+    /// Computed as `sqrt(⟨q, q⟩)`: it overflows for components above
+    /// roughly `1e154` and underflows to `0` below roughly `1e-162`. The
+    /// parity fixtures pin this formula on ordinary inputs; what consumers
+    /// normalize by is [`Self::as_unit`], which does not share those limits.
     #[must_use]
     pub fn norm(&self) -> f64 {
         self.dot(self).sqrt()
     }
 
+    /// An observation whose computed norm is below this carries no
+    /// rotation a consumer should use. The consensus contract's
+    /// "degenerate" floor — on the norm as binary64 computes it, so an
+    /// observation whose true norm is just under it is accepted when the
+    /// rounded norm is not: `(9.999999999999998e-13, 1.66e-20, 0, 0)`
+    /// (review round 3, R3.19).
+    pub const NORMALIZATION_FLOOR: f64 = 1e-12;
+
+    /// How far apart two unit quaternions are **as rotations**: the
+    /// smaller, over `other` and `-other`, of the largest coefficient-wise
+    /// distance from `self` — a quaternion and its negative are the same
+    /// rotation. The smaller of the two by its own value, not the
+    /// representative a positive dot product favours: that one is the
+    /// nearest in the Euclidean norm, which is not always the nearest
+    /// coefficient by coefficient (review round 5, R5.5: `min` was chosen
+    /// by the dot product). This is the measure
+    /// [`Self::TYPED_ROTOR_TOLERANCE`] is stated in, and the only one
+    /// under which a bound on [`Self::to_amari_rotor`] can hold: near the
+    /// hemisphere boundary the consensus rounds a tiny scalar to zero and
+    /// its hemisphere rule picks the other representative, so the same
+    /// rotation comes back with every sign flipped (review round 4, R4.5:
+    /// `(1e-16, -1, 0, 0)` measured `2.0` — `9e15` ε — as representatives).
+    #[must_use]
+    pub fn rotation_distance(self, other: Self) -> f64 {
+        let farthest = |sign: f64| {
+            [
+                self.w - sign * other.w,
+                self.x - sign * other.x,
+                self.y - sign * other.y,
+                self.z - sign * other.z,
+            ]
+            .iter()
+            .fold(0.0, |farthest: f64, &d| farthest.max(d.abs()))
+        };
+        farthest(1.0).min(farthest(-1.0))
+    }
+
+    /// How far, as rotations ([`Self::rotation_distance`]),
+    /// [`Self::to_amari_rotor`]'s image may sit from the unit quaternion
+    /// the consensus returns.
+    ///
+    /// An empirical bound, not a proof from counting operations. Measured
+    /// by [`rotation_distance`](Self::rotation_distance) as it is — the
+    /// smaller of the two representatives' distances, review round 5,
+    /// R5.5; the round-4 distance chose by the dot product, and gave the
+    /// same four numbers on these sweeps: `2.34` ε over the 67,905
+    /// observations the sweep in `projection.rs` compares — 200 random
+    /// ones drawn at each magnitude `2^k`, `k = -300..=300`, each
+    /// coefficient uniform in `[-0.5, 0.5) · 2^k`, those degenerate under
+    /// the floor skipped; `2.56` ε over 1,154,377 with seventeen times the
+    /// draws; `2.50` ε over 1,159,206 and `2.63` ε over 1,155,336 with the
+    /// interval shifted to `[0.25, 1.25)` and to `[-0.75, 0.25)`. All four
+    /// are one command in the tree: `cargo test -p cliffy-protocols --lib
+    /// typed_rotor_sweep_measurements -- --ignored --nocapture`, with `--release`
+    /// for eighty seconds against ten minutes. Between
+    /// *representatives* there is no bound: at the hemisphere boundary the
+    /// same rotation comes back with every sign flipped — `2.0` absolute
+    /// for `(1e-16, -1, 0, 0)`, `0.28` ε as a rotation. Not tightened to
+    /// the measurement. There is no component-wise rotor constructor in
+    /// amari 0.25 to do better with.
+    pub const TYPED_ROTOR_TOLERANCE: f64 = 16.0 * f64::EPSILON;
+
+    /// The representative the consensus returns, and the one
+    /// [`Self::to_amari_rotor`] converts from: a non-negative scalar, and
+    /// on a zero scalar a non-negative axis sum. A quaternion and its
+    /// negative are the same rotation; a comparison of two rotations is
+    /// [`Self::rotation_distance`], not of their representatives.
+    #[must_use]
+    pub fn canonical(self) -> Self {
+        if self.w < 0.0 || (self.w == 0.0 && self.x + self.y + self.z < 0.0) {
+            Self {
+                w: -self.w,
+                x: -self.x,
+                y: -self.y,
+                z: -self.z,
+            }
+        } else {
+            self
+        }
+    }
+
+    /// This observation as a unit quaternion, or `None` when it carries no
+    /// rotation: the zero element, any non-finite component, or a computed
+    /// norm below [`Self::NORMALIZATION_FLOOR`].
+    ///
+    /// A rotor observation is a quaternion *up to scale* — that is the
+    /// consensus's contract, and it normalizes — so a finite, nonzero
+    /// observation is a rotation whatever its magnitude. `(0, MAX, MAX, 0)`
+    /// is a 180° turn about `(1, 1, 0)`; the naive [`Self::norm`] overflows
+    /// to `inf` for it, and dividing by that produced four zeros, and then
+    /// the identity rotor. So: the ordinary path is kept bit-for-bit (the
+    /// parity fixtures pin it), and a norm that over- or underflows is
+    /// settled by the largest component instead. Every consumer that
+    /// normalizes a rotor observation goes through here — the consensus,
+    /// the result normalization, the conversion, the wire ingress, and the
+    /// tsukoshi mirror.
+    #[must_use]
+    pub fn as_unit(&self) -> Option<Self> {
+        if ![self.w, self.x, self.y, self.z]
+            .iter()
+            .all(|c| c.is_finite())
+        {
+            return None;
+        }
+        let norm = self.norm();
+        if norm.is_finite() && norm >= Self::NORMALIZATION_FLOOR {
+            return Some(self.scaled_by(norm));
+        }
+        // The naive norm is `0` (underflow) or `inf` (overflow). The largest
+        // component is a lower bound on the true norm: below the floor, the
+        // observation is degenerate; at or above it, rescale by it first —
+        // the scaled quaternion has components in `[-1, 1]`, one of them
+        // `±1`, and a norm in `[1, 2]` that neither over- nor underflows.
+        let largest = [self.w, self.x, self.y, self.z]
+            .iter()
+            .fold(0.0_f64, |m: f64, &c| m.max(c.abs()));
+        if largest < Self::NORMALIZATION_FLOOR {
+            return None;
+        }
+        let scaled = self.scaled_by(largest);
+        Some(scaled.scaled_by(scaled.norm()))
+    }
+
+    /// Whether this observation carries no rotation — the complement of
+    /// [`Self::as_unit`]. The consensus, the result normalization and the
+    /// wire ingress skip on it: "degenerate: skip, never fabricate".
+    #[must_use]
+    pub fn is_degenerate(&self) -> bool {
+        self.as_unit().is_none()
+    }
+
+    fn scaled_by(&self, divisor: f64) -> Self {
+        Self {
+            w: self.w / divisor,
+            x: self.x / divisor,
+            y: self.y / divisor,
+            z: self.z / divisor,
+        }
+    }
+
+    fn axis_norm(&self) -> f64 {
+        self.x.hypot(self.y).hypot(self.z)
+    }
+
     /// Convert to an amari `Rotor<3,0,0>` for applying rotations.
     ///
     /// Goes through axis–angle and amari's own `from_axis_angle`, so the
-    /// result may differ from the exact coefficients by a few ulps — a
-    /// deterministic function of the input, which is all the projection
-    /// contract requires. Near-identity observations (|sin(θ/2)| below
-    /// 1e-12) map to the identity rotor.
+    /// result differs from the unit quaternion by a few ulps — bounded, as
+    /// a rotation, by [`Self::TYPED_ROTOR_TOLERANCE`] — a deterministic
+    /// function of the input, which is all the projection contract requires. The half-angle
+    /// comes from `atan2(‖axis‖, w)`, which is accurate at every angle;
+    /// `acos(w)` loses half its digits near the identity.
+    ///
+    /// `None` exactly when [`Self::as_unit`] is `None` — the same
+    /// observation the consensus would skip. Everything else is a rotation:
+    /// a scaled identity is the identity, a `(0, MAX, MAX, 0)` is a 180°
+    /// turn, and `(1, 5e-13, 0, 0)` is a rotation of `1e-12` radians about
+    /// `e1` — an axis is present or absent, never "too small" (review round
+    /// 3, R3.6: an axis shorter than `1e-12` was replaced by the identity).
+    /// The observation is converted from its [`Self::canonical`] form — for
+    /// a negative-scalar observation that is the other representative than
+    /// on `develop`, the same rotation. The conversion never fabricates a
+    /// rotor.
+    ///
+    /// # Not bit-identical to the consensus — and not canonical
+    ///
+    /// amari 0.25 has no component-wise rotor constructor — every public
+    /// one goes through the exponential of a bivector — so the typed rotor
+    /// is the trigonometric image of the observation's angle and axis. It
+    /// is the same rotation as the consensus's unit quaternion, to within
+    /// [`Self::TYPED_ROTOR_TOLERANCE`] measured by
+    /// [`Self::rotation_distance`], and no better: five ulps for `(1, 2,
+    /// 3, 1)`; the scalar part of an exact half-turn is `cos(π/2)`, where
+    /// the consensus has `0.0`; and the signs of zero components may differ
+    /// (`-0.0` against `0.0`). The result's own sign is whatever the
+    /// trigonometry gives and is **not** promised canonical: 465 of the
+    /// 1,000 half-turns with integer axes `1..=10` cubed come back with a
+    /// negative scalar (review round 4, R4.8). The projection path never
+    /// goes through this conversion.
     #[must_use]
-    pub fn to_amari_rotor(&self) -> Rotor<3, 0, 0> {
-        let w = self.w.clamp(-1.0, 1.0);
-        let half_angle = w.acos();
-        let sin_half = half_angle.sin();
-        if sin_half < 1e-12 {
-            return Rotor::identity();
+    pub fn to_amari_rotor(&self) -> Option<Rotor<3, 0, 0>> {
+        let unit = self.as_unit()?.canonical();
+        let axis_norm = unit.axis_norm();
+        if axis_norm == 0.0 {
+            // No axis: the identity.
+            return Some(Rotor::identity());
         }
-        let s = self.x.hypot(self.y).hypot(self.z);
-        if s < 1e-12 {
-            return Rotor::identity();
-        }
-        let scale = sin_half / s;
-        Rotor::from_axis_angle(
-            &amari_core::Vector::from_components(self.x * scale, self.y * scale, self.z * scale),
-            2.0 * half_angle,
-        )
+        let half_angle = axis_norm.atan2(unit.w);
+        let axis = amari_core::Vector::from_components(
+            unit.x / axis_norm,
+            unit.y / axis_norm,
+            unit.z / axis_norm,
+        );
+        Rotor::from_axis_angle(&axis, 2.0 * half_angle).ok()
     }
 }
 
@@ -554,10 +729,196 @@ mod tests {
         assert_eq!(keys, vec![(first, 0), (first, 9), (second, 1)]);
     }
 
+    // `None` exactly when `as_unit` is `None` — what the consensus skips.
+    // Everything else is a rotation.
+    #[test]
+    fn non_finite_rotor_observation_has_no_rotor() {
+        let q = |w: f64, x: f64, y: f64, z: f64| RotorObservation { w, x, y, z };
+        assert!(q(f64::NAN, 0.0, 0.0, 1.0).to_amari_rotor().is_none());
+        assert!(q(f64::INFINITY, 0.0, 0.0, 0.0).to_amari_rotor().is_none());
+        assert!(q(0.0, 0.0, 0.0, 0.0).to_amari_rotor().is_none());
+        assert!(q(0.0, 1e-200, 0.0, 0.0).to_amari_rotor().is_none());
+        assert!(RotorObservation::identity().to_amari_rotor().is_some());
+        let quarter_turn_x = q(
+            std::f64::consts::FRAC_1_SQRT_2,
+            std::f64::consts::FRAC_1_SQRT_2,
+            0.0,
+            0.0,
+        );
+        assert!(quarter_turn_x.to_amari_rotor().is_some());
+    }
+
+    fn assert_close(actual: [f64; 4], expected: [f64; 4], what: &str) {
+        for i in 0..4 {
+            assert!(
+                (actual[i] - expected[i]).abs()
+                    <= 2.0 * f64::EPSILON * expected[i].abs().max(1e-300),
+                "{what}: {actual:?} vs {expected:?}"
+            );
+        }
+    }
+
+    // The unit quaternion, robustly. Ordinary inputs take the parity-pinned
+    // path bit-for-bit; what makes the naive norm overflow or underflow is
+    // settled by the largest component.
+    #[test]
+    fn as_unit_is_the_ordinary_path_and_survives_the_norm_limits() {
+        let q = |w: f64, x: f64, y: f64, z: f64| RotorObservation { w, x, y, z };
+        let half = std::f64::consts::FRAC_1_SQRT_2;
+        // Ordinary: `c / norm`, exactly as the consensus computed it.
+        let ordinary = q(3.0, 4.0, 0.0, 0.0);
+        let n = ordinary.norm();
+        assert_eq!(
+            ordinary.as_unit().map(|u| [u.w, u.x, u.y, u.z]),
+            Some([3.0 / n, 4.0 / n, 0.0, 0.0])
+        );
+        // Overflow of the naive norm: a rotation, not garbage (to an ulp —
+        // `1 / sqrt(2)` divides to one ulp below the constant).
+        for large in [f64::MAX, 1e200, 1e160] {
+            let unit = q(0.0, large, large, 0.0).as_unit().expect("a rotation");
+            assert_close(
+                [unit.w, unit.x, unit.y, unit.z],
+                [0.0, half, half, 0.0],
+                "large scale",
+            );
+        }
+        // Underflow of the naive norm, true norm below the floor.
+        let tiny = q(0.0, 1e-200, 0.0, 0.0);
+        assert_eq!(tiny.norm(), 0.0);
+        assert!(
+            tiny.as_unit().is_none(),
+            "true norm 1e-200 is below the floor"
+        );
+        let small = q(0.0, 1e-11, 0.0, 0.0).as_unit().expect("above the floor");
+        assert_close(
+            [small.w, small.x, small.y, small.z],
+            [0.0, 1.0, 0.0, 0.0],
+            "small scale",
+        );
+        // Degenerate: zero, non-finite, below the floor — and not the
+        // large-scale observation, whose naive norm overflows.
+        for bad in [
+            q(0.0, 0.0, 0.0, 0.0),
+            q(1e-13, 0.0, 0.0, 0.0),
+            q(f64::NAN, 1.0, 0.0, 0.0),
+            q(1.0, f64::INFINITY, 0.0, 0.0),
+        ] {
+            assert!(bad.is_degenerate(), "{bad:?}");
+        }
+        assert!(!q(0.0, f64::MAX, f64::MAX, 0.0).is_degenerate());
+    }
+
+    // A rotor observation is a quaternion up to scale: the consensus
+    // normalizes, so a finite nonzero observation carries a rotation
+    // whatever its magnitude. The naive norm overflows above ~1e154, and
+    // round 2 first skipped those and then refused them; the reviewer's
+    // C8(b) asked which was right. Neither: normalize robustly, and let
+    // the conversion and the consensus agree on what the result is.
+    #[test]
+    fn large_scale_observations_are_rotations() {
+        let q = |w: f64, x: f64, y: f64, z: f64| RotorObservation { w, x, y, z };
+        let half = std::f64::consts::FRAC_1_SQRT_2;
+        let turn = q(0.0, f64::MAX, f64::MAX, 0.0).to_amari_rotor();
+        assert!(
+            turn.is_some(),
+            "a 180-degree turn about (1, 1, 0), at any scale"
+        );
+        let mut set = ObservationSet::new();
+        set.insert(Observation::new_rotor(
+            Uuid::nil(),
+            0,
+            q(0.0, f64::MAX, f64::MAX, 0.0),
+        ));
+        let consensus = crate::projection::rotor_consensus(&set).expect("a rotation, not a skip");
+        let d = consensus.dot(&q(0.0, half, half, 0.0));
+        assert!((d - 1.0).abs() < 1e-12, "consensus {consensus:?}");
+
+        // Consistency with the consensus, which normalizes: a scaled
+        // identity is the identity, not "axis-less".
+        assert!(q(0.5, 0.0, 0.0, 0.0).to_amari_rotor().is_some());
+        assert!(q(2.0, 0.0, 0.0, 0.0).to_amari_rotor().is_some());
+    }
+
+    // A quaternion and its negative are the same rotation, so the distance
+    // between two rotations is the smaller of the distances to either
+    // representative: `min(maxᵢ |pᵢ − qᵢ|, maxᵢ |pᵢ + qᵢ|)`. It is not the
+    // distance to the representative the dot product favours: that one is
+    // the nearest in the Euclidean norm, which is not always the nearest
+    // coefficient by coefficient. (Review round 5, R5.5: an orthogonal
+    // pair measured `0.908` against one representative and `1.316` against
+    // the other; two ordinary directions, `1.092` where `0.892` is right.
+    // The sweep could not see it: it compares near-equal rotations.)
+    #[test]
+    fn rotation_distance_does_not_depend_on_the_representative() {
+        let make = |w: f64, x: f64, y: f64, z: f64| RotorObservation { w, x, y, z };
+        let opposite = |of: RotorObservation| make(-of.w, -of.x, -of.y, -of.z);
+
+        let half = make(0.5, 0.5, 0.5, 0.5);
+        let orthogonal = make(1.0, -0.5, -0.5, 0.0).as_unit().unwrap();
+        assert_eq!(
+            half.dot(&orthogonal),
+            0.0,
+            "the tie the dot product cannot break"
+        );
+        assert_eq!(half.rotation_distance(orthogonal), 0.908_248_290_463_863_1);
+        assert_eq!(
+            half.rotation_distance(opposite(orthogonal)),
+            0.908_248_290_463_863_1
+        );
+
+        let long = make(12.0, 5.0, 0.0, 0.0).as_unit().unwrap();
+        let mixed = make(1.0, -3.0, 5.0, 0.0).as_unit().unwrap();
+        assert_eq!(long.dot(&mixed), -0.039_007_119_449_008_476);
+        assert_eq!(long.rotation_distance(mixed), 0.891_707_937_452_494_5);
+        assert_eq!(mixed.rotation_distance(long), 0.891_707_937_452_494_5);
+
+        // Far apart as well as near: every sign, on either side, and
+        // either order. And bounded: `|p − q|² + |p + q|² = 4` for unit
+        // `p` and `q`, so the smaller Euclidean distance is at most
+        // `√2`, and no coefficient distance exceeds it.
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut draw = || {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            f64::from_bits((state >> 12) | (0x3ff0_0000_0000_0000)) - 1.5
+        };
+        let signs = [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)];
+        let mut pairs = 0;
+        while pairs < 2_000 {
+            let (one, other) = (
+                make(draw(), draw(), draw(), draw()).as_unit(),
+                make(draw(), draw(), draw(), draw()).as_unit(),
+            );
+            let (Some(first), Some(second)) = (one, other) else {
+                continue;
+            };
+            pairs += 1;
+            let distance = first.rotation_distance(second);
+            assert_eq!(
+                second.rotation_distance(first),
+                distance,
+                "{first:?} {second:?}"
+            );
+            for (sign_first, sign_second) in signs {
+                let (one, other) = (first.scaled_by(sign_first), second.scaled_by(sign_second));
+                assert_eq!(one.rotation_distance(other), distance, "{one:?} {other:?}");
+            }
+            assert!(
+                distance <= std::f64::consts::SQRT_2,
+                "{first:?} {second:?}: {distance}"
+            );
+        }
+    }
+
     #[test]
     fn identity_rotor_observation_converts_to_identity_rotor() {
-        let rotor = RotorObservation::identity().to_amari_rotor();
-        let m = rotor.to_rotation_matrix();
+        let rotor = RotorObservation::identity()
+            .to_amari_rotor()
+            .expect("the identity observation converts");
+        let m = rotor
+            .to_rotation_matrix()
+            .expect("identity rotor has a rotation matrix");
         let identity = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
         for i in 0..3 {
             for j in 0..3 {

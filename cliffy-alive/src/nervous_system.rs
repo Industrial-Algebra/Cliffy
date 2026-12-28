@@ -112,13 +112,13 @@ impl Stimulus {
 
     /// Check if the stimulus affects a cell at a given position
     pub fn affects_position(&self, position: &GA3) -> bool {
-        let distance = (&self.position - position).magnitude();
+        let distance = (&self.position - position).coefficient_norm();
         distance <= self.sensor_type.detection_range()
     }
 
     /// Calculate the stimulus intensity at a given position
     pub fn intensity_at(&self, position: &GA3) -> f64 {
-        let distance = (&self.position - position).magnitude();
+        let distance = (&self.position - position).coefficient_norm();
         let range = self.sensor_type.detection_range();
 
         if distance > range {

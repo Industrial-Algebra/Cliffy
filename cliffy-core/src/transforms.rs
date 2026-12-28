@@ -11,7 +11,7 @@
 //! These allow users to apply explicit geometric operations to state,
 //! rather than hiding all geometry behind scalar updates.
 
-use crate::geometric::GA3;
+use crate::geometric::{unit_coefficient_norm, GA3};
 use amari_core::{Bivector, Rotor as AmariRotor, Vector};
 
 /// A rotor represents a rotation in geometric algebra.
@@ -69,25 +69,27 @@ impl Rotor {
 
     /// Create a rotor from an angle and bivector components
     ///
-    /// The bivector (xy, xz, yz) defines the rotation plane.
-    /// Components are normalized internally.
+    /// The bivector (xy, xz, yz) defines the rotation plane; its scale
+    /// carries no meaning (the components are normalized, robustly, at any
+    /// scale). A zero or non-finite plane gives the identity rotor.
     #[must_use]
     #[allow(clippy::arithmetic_side_effects)] // GA domain arithmetic: custom Multivector operators, pure and panic-free
     pub fn from_bivector_angle(angle: f64, xy: f64, xz: f64, yz: f64) -> Self {
         let half_angle = angle / 2.0;
 
-        // Create unit bivector
+        // Create the unit bivector of the rotation plane.
         // Note: Negate to match standard right-hand rotation convention
         let biv = Bivector::<3, 0, 0>::from_components(-xy, -xz, -yz);
         let biv_mv = GA3::from_bivector(&biv);
-        let mag = biv_mv.magnitude();
 
-        if mag < 1e-10 {
-            // Degenerate case - return identity
+        // The plane is a direction; the scale of its components carries no
+        // meaning. Normalize robustly — dividing by `coefficient_norm`
+        // overflowed for a plane given at a large scale and left no plane
+        // at all; a magnitude gate mistook a small-scale plane for none.
+        let Some(biv_unit) = crate::unit_coefficient_norm(&biv_mv) else {
+            // No plane (the zero element, or a non-finite component).
             return Self::identity();
-        }
-
-        let biv_unit = &biv_mv * (1.0 / mag);
+        };
 
         // R = cos(θ/2) + sin(θ/2) * B
         let cos_part = GA3::scalar(half_angle.cos());
@@ -145,12 +147,19 @@ impl Rotor {
         }
     }
 
-    /// Normalize the rotor to unit magnitude
+    /// Normalize to unit coefficient norm (identity when there is no unit
+    /// scaling).
+    ///
+    /// By coefficient norm, not the indefinite metric norm (amari-core 0.25
+    /// removed `Multivector::normalize`, CORE-07); a rotor in Cl(3,0,0) has
+    /// positive scalar-part square, so the two coincide on the versor
+    /// manifold. The identity fallback covers the zero rotor, a rotor
+    /// carried by a non-finite coefficient, and any non-versor input whose
+    /// coefficient norm is zero. Robust over the whole `f64` range via
+    /// [`unit_coefficient_norm`].
     #[must_use]
     pub fn normalize(&self) -> Self {
-        self.inner
-            .normalize()
-            .map_or_else(Self::identity, |normalized| Self { inner: normalized })
+        unit_coefficient_norm(&self.inner).map_or_else(Self::identity, |inner| Self { inner })
     }
 
     /// Get the rotation angle (in radians)
@@ -166,6 +175,14 @@ impl Rotor {
     ///
     /// This enables interop with amari-core's typed rotor operations
     /// (slerp, compose, logarithm, power, etc.)
+    ///
+    /// Returns the identity rotor when this element is not representable as
+    /// an amari rotor. `Rotor` accepts an arbitrary `GA3` without validating
+    /// rotor structure, so that is a documented sanitize, not an excluded
+    /// case: a bivector part below `1e-10` (near-identity), a non-finite
+    /// plane or angle (a NaN passes the magnitude comparison below), or —
+    /// last resort — a `from_bivector` refusal, which normalizes and
+    /// certifies and can still fail on representability.
     #[must_use]
     pub fn to_amari_rotor(&self) -> AmariRotor<3, 0, 0> {
         // Extract and normalize the bivector plane
@@ -173,9 +190,10 @@ impl Rotor {
         let e13 = self.inner.get(5);
         let e23 = self.inner.get(6);
         let biv_mag = e23.mul_add(e23, e13.mul_add(e13, e12 * e12)).sqrt();
+        let angle = self.angle();
 
-        if biv_mag < 1e-10 {
-            // Identity or near-identity rotor
+        if !biv_mag.is_finite() || !angle.is_finite() || biv_mag < 1e-10 {
+            // Non-representable, or identity / near-identity rotor.
             return AmariRotor::identity();
         }
 
@@ -183,7 +201,7 @@ impl Rotor {
         // cliffy negates bivector components in from_bivector_angle)
         let biv =
             Bivector::<3, 0, 0>::from_components(-e12 / biv_mag, -e13 / biv_mag, -e23 / biv_mag);
-        AmariRotor::from_bivector(&biv, self.angle())
+        AmariRotor::from_bivector(&biv, angle).unwrap_or_else(|_| AmariRotor::identity())
     }
 
     /// Create from an amari-core `Rotor<3,0,0>`
@@ -266,18 +284,37 @@ impl Versor {
 
     /// Create a reflection through a plane with normal vector (x, y, z)
     ///
-    /// Reflects points through the plane passing through origin with the given normal.
+    /// Reflects points through the plane passing through origin with the given
+    /// normal. The normal is rescaled by its largest component before the
+    /// typed `Vector::normalize` (amari-core 0.25) is applied: that gate
+    /// computes its metric square naively, so an unscaled normal near the
+    /// underflow limit (`2e-162`) came back with length 0.8997 and the
+    /// reflection was wrong. After rescaling the gate sees exactly what it
+    /// is for — a strictly positive metric square — for every finite
+    /// nonzero normal in the `f64` range.
+    ///
+    /// A zero or non-finite normal is a caller error: the reflection falls
+    /// back to the e1-plane so the versor stays valid rather than dividing
+    /// by zero. The fallback for the ZERO normal is pre-existing behavior;
+    /// for a non-finite one it is new — `develop` returned `[NaN, 0, 0]`
+    /// for `(INFINITY, 1, 0)` (round 2, R2.18). Tested.
     #[must_use]
     pub fn reflection(normal_x: f64, normal_y: f64, normal_z: f64) -> Self {
-        // A reflection is represented by the unit vector normal to the plane
-        let vec = Vector::<3, 0, 0>::from_components(normal_x, normal_y, normal_z);
-        let mv = GA3::from_vector(&vec);
-        let normalized = mv
+        let largest = normal_x.abs().max(normal_y.abs()).max(normal_z.abs());
+        let fallback = || Vector::<3, 0, 0>::from_components(1.0, 0.0, 0.0);
+        let normalized = if !largest.is_finite() || largest == 0.0 {
+            fallback()
+        } else {
+            Vector::<3, 0, 0>::from_components(
+                normal_x / largest,
+                normal_y / largest,
+                normal_z / largest,
+            )
             .normalize()
-            .unwrap_or_else(|| GA3::from_vector(&Vector::from_components(1.0, 0.0, 0.0)));
-
+            .unwrap_or_else(fallback)
+        };
         Self {
-            inner: normalized,
+            inner: GA3::from_vector(&normalized),
             is_even: false,
         }
     }
@@ -560,6 +597,169 @@ mod tests {
     use super::*;
     use std::f64::consts::PI;
 
+    fn v3(x: f64, y: f64, z: f64) -> GA3 {
+        GA3::from_vector(&Vector::<3, 0, 0>::from_components(x, y, z))
+    }
+
+    fn bits(mv: &GA3) -> Vec<u64> {
+        (0..8).map(|i| mv.get(i).to_bits()).collect()
+    }
+
+    // Reflect `(x, y, z)` through the plane with the given normal.
+    fn reflect(v: (f64, f64, f64), normal: (f64, f64, f64)) -> GA3 {
+        Versor::reflection(normal.0, normal.1, normal.2).transform(&v3(v.0, v.1, v.2))
+    }
+
+    fn vector_bits(mv: &GA3) -> (u64, u64, u64) {
+        (
+            mv.get(1).to_bits(),
+            mv.get(2).to_bits(),
+            mv.get(4).to_bits(),
+        )
+    }
+
+    fn assert_is_vector_exact(mv: &GA3, x: f64, y: f64, z: f64, context: &str) {
+        assert_eq!(
+            vector_bits(mv),
+            (x.to_bits(), y.to_bits(), z.to_bits()),
+            "{context}"
+        );
+        assert_other_grades_zero(mv, context);
+    }
+
+    fn assert_is_vector(mv: &GA3, x: f64, y: f64, z: f64, context: &str) {
+        assert!(
+            (mv.get(1) - x).abs() < 1e-15
+                && (mv.get(2) - y).abs() < 1e-15
+                && (mv.get(4) - z).abs() < 1e-15,
+            "{context}: {:?}",
+            (mv.get(1), mv.get(2), mv.get(4))
+        );
+        assert_other_grades_zero(mv, context);
+    }
+
+    fn assert_other_grades_zero(mv: &GA3, context: &str) {
+        // The untouched grades are zero (of either sign).
+        for i in [0, 3, 5, 6, 7] {
+            assert_eq!(mv.get(i), 0.0, "{context}: grade slot {i}");
+        }
+    }
+
+    // A plane normal anywhere in the representable range reflects
+    // exactly. (amari-core 0.25's typed `Vector::normalize` computes its
+    // metric square naively, so a normal near the underflow limit — 2e-162
+    // — came back with length 0.8997 and the reflection was garbage.)
+    #[test]
+    fn reflection_is_exact_for_normals_across_the_f64_range() {
+        for normal in [
+            (0.0, 2e-200, 0.0),
+            (0.0, 2e-162, 0.0),
+            (0.0, 2.0, 0.0),
+            (0.0, 2e100, 0.0),
+            (0.0, f64::MAX, 0.0),
+            (0.0, f64::MIN_POSITIVE, 0.0),
+        ] {
+            let reflected = reflect((1.0, 2.0, 3.0), normal);
+            assert_is_vector_exact(&reflected, 1.0, -2.0, 3.0, &format!("normal {normal:?}"));
+        }
+    }
+
+    // An oblique normal near the underflow limit: the plane is honored to
+    // within the sandwich's own rounding (its unit normal is irrational).
+    #[test]
+    fn reflection_oblique_normal_near_underflow_limit_is_correct() {
+        let reflected = reflect((1.0, 2.0, 3.0), (1e-300, 1e-300, 0.0));
+        // v - 2 (v·n) n = (1, 2, 3) - 3 (1, 1, 0) = (-2, -1, 3)
+        assert_is_vector(&reflected, -2.0, -1.0, 3.0, "45-degree normal");
+    }
+
+    // A zero or non-finite normal is a caller error; the reflection falls
+    // back to the e1-plane so the versor stays valid (pre-existing).
+    #[test]
+    fn reflection_zero_or_non_finite_normal_falls_back_to_e1() {
+        let e1_plane = reflect((1.0, 2.0, 3.0), (1.0, 0.0, 0.0));
+        for normal in [
+            (0.0, 0.0, 0.0),
+            (f64::NAN, 1.0, 0.0),
+            (f64::INFINITY, 1.0, 0.0),
+        ] {
+            let reflected = reflect((1.0, 2.0, 3.0), normal);
+            assert_eq!(bits(&reflected), bits(&e1_plane), "normal {normal:?}");
+        }
+        assert_is_vector(&e1_plane, -1.0, 2.0, 3.0, "explicit e1 normal");
+    }
+
+    // A rotor with a non-finite coefficient is not representable as an
+    // amari rotor; the conversion returns the identity (a documented
+    // sanitize — `Rotor` does not validate rotor structure). The NaN used
+    // to slip past the `biv_mag < 1e-10` comparison and surface as a masked
+    // `Exp(NonFiniteResult)` from amari.
+    #[test]
+    fn rotor_to_amari_with_non_finite_coefficients_is_identity() {
+        let nan_scalar = Rotor {
+            inner: GA3::from_coefficients(vec![f64::NAN, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0]),
+        };
+        let identity = Rotor::identity().to_amari_rotor();
+        let got = nan_scalar.to_amari_rotor();
+        assert_eq!(bits(got.as_multivector()), bits(identity.as_multivector()));
+
+        let valid = Rotor::from_bivector_angle(std::f64::consts::FRAC_PI_2, 1.0, 0.0, 0.0);
+        assert_ne!(
+            bits(valid.to_amari_rotor().as_multivector()),
+            bits(identity.as_multivector())
+        );
+    }
+
+    // The rotation plane is a direction; its components' scale carries no
+    // meaning (they are normalized). The plane `e12 + e13 = e1 ∧ (e2 + e3)`
+    // given at `MAX` scale used to normalize to zero — `coefficient_norm`
+    // overflowed, `1/inf` is `0` — and π about it did nothing (`e3 -> 6e-33`
+    // where `-e2` was due). The same plane at `1e-300` was mistaken for no
+    // plane by a magnitude gate. (Round 2, R2.7.)
+    #[test]
+    fn from_bivector_angle_normalizes_the_plane_at_any_scale() {
+        // π in the plane `e1 ∧ (e2 + e3)` sends e3 to -e2.
+        let e3 = GA3::from_coefficients(vec![0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]);
+        let pi = std::f64::consts::PI;
+        for scale in [1.0, f64::MAX, 1e-300, 5e-324, 1e200] {
+            let rotor = Rotor::from_bivector_angle(pi, scale, scale, 0.0);
+            let got = rotor.transform(&e3);
+            assert!(
+                (got.get(2) + 1.0).abs() < 1e-12,
+                "scale {scale:e}: e2 coefficient {} (expected -1); rotor {:?}",
+                got.get(2),
+                (0..8).map(|i| got.get(i)).collect::<Vec<_>>()
+            );
+            for index in [0usize, 1, 3, 4, 5, 6, 7] {
+                assert!(
+                    got.get(index).abs() < 1e-12,
+                    "scale {scale:e}: stray coefficient {index}"
+                );
+            }
+        }
+    }
+
+    // A rotor whose bivector part is the smallest subnormal normalizes to
+    // a finite unit rotor (e12 exactly), not to NaN/inf.
+    #[test]
+    fn rotor_normalize_subnormal_bivector_is_finite_unit() {
+        let rotor = Rotor {
+            inner: GA3::from_coefficients(vec![
+                0.0,
+                0.0,
+                0.0,
+                f64::from_bits(1),
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+            ]),
+        };
+        let mut expected = vec![0.0f64.to_bits(); 8];
+        expected[3] = 1.0f64.to_bits();
+        assert_eq!(bits(&rotor.normalize().inner), expected);
+    }
+
     #[test]
     fn test_rotor_identity() {
         let r = Rotor::identity();
@@ -593,9 +793,9 @@ mod tests {
         let r = Rotor::from_bivector_angle(1.23, 1.0, 2.0, 3.0);
         let v = GA3::from_vector(&Vector::from_components(3.0, 4.0, 5.0));
 
-        let original_mag = v.magnitude();
+        let original_mag = v.coefficient_norm();
         let rotated = r.transform(&v);
-        let rotated_mag = rotated.magnitude();
+        let rotated_mag = rotated.coefficient_norm();
 
         assert!(
             (original_mag - rotated_mag).abs() < 1e-10,

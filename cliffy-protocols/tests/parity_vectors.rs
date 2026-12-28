@@ -270,6 +270,8 @@ fn cases() -> Vec<ParityCase> {
     let set = set_of(&obs);
     cases.push(project("rotor_degenerate_skipped", &set, &[reversed(&obs)]));
 
+    scale_case(&mut cases, a, b, c);
+
     // Mixed payloads: each projection aggregates only its kind.
     let obs = vec![
         scalar(a, 0, 5.0),
@@ -287,6 +289,30 @@ fn cases() -> Vec<ParityCase> {
 
     epilogue_cases(&mut cases, a);
     cases
+}
+
+/// The scale-invariance case (kept separate so `cases()` stays under the
+/// line budget).
+fn scale_case(cases: &mut Vec<ParityCase>, a: Uuid, b: Uuid, c: Uuid) {
+    // Scale invariance (WS-A #366, review round 2): a rotor observation is
+    // a quaternion up to scale. A 180° turn at `MAX` scale — whose naive
+    // norm overflows to `inf` — IS that turn, in both runtimes. Dividing by
+    // `inf` gave both runtimes four zeros, and the identity rotor; a fix on
+    // the Rust side alone then gave Rust `null` against TS's identity. The
+    // sub-floor observation (true norm `1e-200`, naive norm `0`) is skipped,
+    // as is the zero quaternion; the survivor's mean is with the 180° turn.
+    let obs = vec![
+        rotor(a, 0, 0.0, f64::MAX, f64::MAX, 0.0),
+        rotor(b, 0, 0.0, 1e-200, 0.0, 0.0),
+        rotor(c, 0, 0.6, 0.8, 0.0, 0.0),
+        rotor(a, 1, 0.0, 0.0, 0.0, 0.0),
+    ];
+    let set = set_of(&obs);
+    cases.push(project(
+        "rotor_scale_invariant",
+        &set,
+        &[reversed(&obs), interleaved(&obs)],
+    ));
 }
 
 /// The wire-boundary and empty-set cases (kept separate so `cases()` stays

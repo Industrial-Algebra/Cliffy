@@ -31,7 +31,9 @@ pub struct GeometricError {
     /// Projected correction to nearest valid state
     ///
     /// If you add this to the invalid state, you get the nearest valid state.
-    /// Stored as full multivector coefficients.
+    /// The full multivector's coefficients in GA3 basis order —
+    /// `[s, e1, e2, e12, e3, e13, e23, e123]`, the layout points are given
+    /// in and [`Self::correction_as_ga3`] reads.
     pub correction: [f64; 8],
 
     /// Human-readable description of the error
@@ -69,22 +71,15 @@ impl GeometricError {
     /// - 0 = scalar, 1 = e1, 2 = e2, 3 = e12, 4 = e3, 5 = e13, 6 = e23, 7 = e123
     pub fn from_multivector(error_mv: &GA3, description: impl Into<String>) -> Self {
         Self {
-            distance: error_mv.magnitude(),
+            distance: error_mv.coefficient_norm(),
             gradient: [
                 error_mv.get(1), // e1 (0b001)
                 error_mv.get(2), // e2 (0b010)
                 error_mv.get(4), // e3 (0b100)
             ],
-            correction: [
-                error_mv.get(0), // scalar
-                error_mv.get(1), // e1
-                error_mv.get(2), // e2
-                error_mv.get(4), // e3
-                error_mv.get(3), // e12
-                error_mv.get(5), // e13
-                error_mv.get(6), // e23
-                error_mv.get(7), // e123
-            ],
+            // Basis order, the one `correction_as_ga3` reads. (`e3` used
+            // to be stored before the bivectors: review round 5, R5.7.)
+            correction: std::array::from_fn(|i| error_mv.get(i)),
             description: description.into(),
         }
     }
@@ -140,10 +135,29 @@ mod tests {
         let mv = vector(1.0, 2.0, 3.0);
         let error = GeometricError::from_multivector(&mv, "Vector error");
 
-        assert!((error.distance - mv.magnitude()).abs() < 1e-10);
+        assert!((error.distance - mv.coefficient_norm()).abs() < 1e-10);
         assert_eq!(error.gradient[0], 1.0);
         assert_eq!(error.gradient[1], 2.0);
         assert_eq!(error.gradient[2], 3.0);
+    }
+
+    // The correction is the error multivector in GA3 basis order, `[s, e1,
+    // e2, e12, e3, e13, e23, e123]` — the layout `correction_as_ga3` reads
+    // it in, and the one every point is given in. `e3` was stored before
+    // the bivectors. (Review round 5, R5.7.)
+    #[test]
+    fn test_correction_is_in_basis_order() {
+        use crate::bivector;
+        let all = GA3::from_coefficients(vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]);
+        let error = GeometricError::from_multivector(&all, "every blade");
+        assert_eq!(error.correction, [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]);
+        assert_eq!(error.gradient, [1.0, 2.0, 4.0]);
+        assert_eq!(error.correction_as_ga3(), all);
+
+        let e3 = GeometricError::from_multivector(&vector(0.0, 0.0, 2.0), "e3");
+        assert_eq!(e3.correction, [0.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0]);
+        let e12 = GeometricError::from_multivector(&bivector(2.0, 0.0, 0.0), "e12");
+        assert_eq!(e12.correction, [0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0]);
     }
 
     #[test]

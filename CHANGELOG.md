@@ -170,12 +170,13 @@ All notable changes to Cliffy are documented here. Format follows
     target's largest coefficient; the test is made exactly on its three
     binary64 numbers, never on the rounded product — though the deviation
     itself is a rounded subtraction, so the coefficient error can exceed
-    the bound by up to half an ulp of it: `(1e20, -1e-10) → (1, 1e-10)`
-    is accepted with an exact error `1e-30` past the bound, review round 4,
-    R4.10 — a fraction of the bound that depends on the deviation's size,
-    `5e-17` of it for a deviation at the bound; review round 5, R5.13) —
-    it chooses the one that lands closer, additive on a tie: `1 → 1e-6`
-    takes the compressed form,
+    the bound by up to half an ulp of it: `2^-87`, `6.5e-17`, at a bound
+    of `1e-10`, and never more than `2^-53` of a normal bound. In
+    `(1e20, -1e-10) → (1, 1e-10)` the exact excess is
+    `9.999999999999992e-31` — `1e-20` of the bound (review round 4,
+    R4.10; round 5, R5.13, on "one part in `1e20`", an example read as a
+    bound) — it chooses the one that lands closer, additive on a tie:
+    `1 → 1e-6` takes the compressed form,
     two ulps off, over an additive form 135,795 ulps off that is within
     tolerance (review round 3, R3.5 and R3.10) — or refuses the pair
     (`DeltaApplyError::Unrepresentable`). Refused: a sign change the

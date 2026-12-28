@@ -179,11 +179,14 @@ impl StateDelta {
     /// binary64 numbers — the deviation, the tolerance, the scale — never
     /// on the rounded product; the deviation itself, `to − reconstruction`,
     /// is a rounded subtraction, so the coefficient error it stands for
-    /// can exceed the bound by up to half an ulp of the deviation — a
-    /// fraction of the bound that depends on how large the deviation is:
-    /// `1e-20` of it when the deviation is `1e-30`, `5e-17` when the
-    /// deviation is at the bound (review round 5, R5.13). Both candidates
-    /// are tried while the two states are in hand:
+    /// can exceed the bound by up to half an ulp of that rounded deviation
+    /// — at most half an ulp of the bound itself: `2^-87`, `6.5e-17` of a
+    /// bound of `1e-10`, and never more than `2^-53` of a normal bound. In
+    /// the pinned example, `(1e20, -1e-10) -> (1, 1e-10)`, the exact excess
+    /// is `9.999999999999992e-31`: `1e-20` of the bound (review round 4,
+    /// R4.10; round 5, R5.13, on "one part in `1e20`", the example read as
+    /// a bound). Both candidates are tried while the two states are in
+    /// hand:
     ///
     /// - Of the encodings that reconstruct `to`, the one whose
     ///   reconstruction sits closer, coefficient by coefficient, is
@@ -1204,12 +1207,22 @@ mod tests {
         // The rounded deviation sits exactly at the bound; the exact one
         // is past it. `0.2 + 0.1`-style, there is no representable number
         // between the reconstruction's `y` and `to`'s but the rounded one.
+        let excess = (to.get(2) - (to.get(2) - state.get(2))) - state.get(2);
         assert_eq!(((to.get(2) - state.get(2)).abs() - to.get(2)).to_bits(), 0);
         assert!(within_tolerance(
             (to.get(2) - state.get(2)).abs(),
             FIDELITY_TOLERANCE,
             1.0
         ));
+        // How far past the bound, exactly: `1e-20` of it here. The most
+        // any deviation that rounds to this bound can be past it is half
+        // an ulp of the bound, `2^-87`: `6.5e-17` of it. (Review round 5,
+        // R5.13, on "one part in `1e20`" — an example read as a bound.)
+        assert_eq!(excess, 9.999_999_999_999_992e-31);
+        assert_eq!(excess / FIDELITY_TOLERANCE, 9.999_999_999_999_992e-21);
+        let half_ulp = f64::EPSILON * 0.5 * 2f64.powi(-34);
+        assert_eq!(half_ulp, 6.462_348_535_570_529e-27);
+        assert_eq!(half_ulp / FIDELITY_TOLERANCE, 6.462_348_535_570_529e-17);
         // Additive loses `x` entirely here, so neither encoding meets an
         // exact coefficient-error bound; the pair is not refused.
         assert!(!within_tolerance(

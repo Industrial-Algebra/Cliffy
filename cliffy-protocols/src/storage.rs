@@ -138,7 +138,10 @@ pub struct Snapshot {
     pub clock: VectorClock,
     /// Snapshot ID (monotonically increasing)
     pub id: u64,
-    /// Timestamp when snapshot was taken (ms since epoch)
+    /// Timestamp when the snapshot was taken: milliseconds since the
+    /// epoch, by the clock the store was configured with
+    /// ([`MemoryStoreConfig::now_ms`]) — `0` where there is none, as on
+    /// `wasm32-unknown-unknown` by default.
     pub timestamp: u64,
 }
 
@@ -282,6 +285,18 @@ pub struct MemoryStoreConfig {
     pub max_operations_before_compact: usize,
     /// Whether to auto-compact
     pub auto_compact: bool,
+    /// The wall clock snapshots are stamped with, in milliseconds since
+    /// the epoch ([`Snapshot::timestamp`]).
+    ///
+    /// The default reads the system clock where there is one. On
+    /// `wasm32-unknown-unknown` there is none — `SystemTime::now` panics
+    /// there — so the default reads `0`, and [`Snapshot::id`] orders
+    /// snapshots. A build that has a clock supplies it:
+    /// `MemoryStoreConfig { now_ms: || js_sys::Date::now() as u64, ..
+    /// Default::default() }` in a browser. (Review round 5, R5.4: seeding a
+    /// store — the one thing it needs before any other — panicked in every
+    /// browser.)
+    pub now_ms: fn() -> u64,
 }
 
 impl Default for MemoryStoreConfig {
@@ -290,8 +305,24 @@ impl Default for MemoryStoreConfig {
             max_snapshots: 10,
             max_operations_before_compact: 1000,
             auto_compact: true,
+            now_ms: system_time_ms,
         }
     }
+}
+
+/// The system clock in milliseconds since the epoch, where there is one.
+#[cfg(not(target_arch = "wasm32"))]
+fn system_time_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// No system clock on `wasm32-unknown-unknown`: `SystemTime::now` panics
+/// there. The store's configuration carries the clock a build has.
+#[cfg(target_arch = "wasm32")]
+fn system_time_ms() -> u64 {
+    0
 }
 
 impl MemoryStore {
@@ -410,7 +441,7 @@ impl GeometricStore for MemoryStore {
             state: state.clone(),
             clock: clock.clone(),
             id: self.next_snapshot_id,
-            timestamp: current_timestamp_ms(),
+            timestamp: (self.config.now_ms)(),
         };
         self.next_snapshot_id += 1;
         self.snapshots.push(snapshot);
@@ -526,13 +557,6 @@ impl MemoryStore {
 }
 
 /// A recovery result from loading stored state.
-/// Get current timestamp in milliseconds since epoch.
-fn current_timestamp_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64)
-}
-
 #[derive(Debug)]
 pub struct RecoveryResult {
     /// The recovered state
@@ -674,6 +698,7 @@ mod tests {
             max_snapshots: 5,
             max_operations_before_compact: 3,
             auto_compact: true,
+            ..MemoryStoreConfig::default()
         };
         let mut store = MemoryStore::with_config(config);
         let node_id = Uuid::new_v4();
@@ -744,8 +769,8 @@ mod tests {
     fn test_snapshot_pruning() {
         let config = MemoryStoreConfig {
             max_snapshots: 3,
-            max_operations_before_compact: 1000,
             auto_compact: false,
+            ..MemoryStoreConfig::default()
         };
         let mut store = MemoryStore::with_config(config);
         let node = Uuid::new_v4();
@@ -775,6 +800,42 @@ mod tests {
             5.0
         );
         assert_eq!(store.stats().operation_count, 5);
+    }
+
+    // A snapshot's stamp is the configured clock's reading. The default is
+    // the system clock where there is one, and `0` on
+    // `wasm32-unknown-unknown`, where `SystemTime::now` panics — so that
+    // seeding a store, which every other operation needs, is possible in a
+    // browser (`cliffy-wasm/tests/wasm_store.rs`). (Review round 5, R5.4.)
+    #[test]
+    fn snapshots_are_stamped_by_the_configured_clock() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static MILLIS: AtomicU64 = AtomicU64::new(5_000);
+        let config = MemoryStoreConfig {
+            now_ms: || MILLIS.fetch_add(1, Ordering::SeqCst),
+            ..MemoryStoreConfig::default()
+        };
+        let a = Uuid::nil();
+        let mut store = MemoryStore::with_config(config);
+        store
+            .save_snapshot(&GA3::scalar(1.0), &VectorClock::new())
+            .unwrap();
+        store
+            .append_operation(plus_one(VectorClock::new(), ticked(a, 1), a))
+            .unwrap();
+        store.compact().unwrap();
+        let stamps: Vec<u64> = [0, 1]
+            .map(|id| store.load_snapshot(id).unwrap().timestamp)
+            .to_vec();
+        assert_eq!(stamps, [5_000, 5_001]);
+
+        let default = MemoryStore::default();
+        let clock = default.config.now_ms;
+        if cfg!(target_arch = "wasm32") {
+            assert_eq!(clock(), 0);
+        } else {
+            assert!(clock() > 1_600_000_000_000, "{}", clock());
+        }
     }
 
     // An inapplicable delta is refused before anything is recorded —
@@ -1608,6 +1669,7 @@ mod tests {
                 max_snapshots: retention,
                 max_operations_before_compact: 4,
                 auto_compact: seed % 3 == 1,
+                now_ms: system_time_ms,
             });
             let mut model = Model {
                 auto_compact: seed % 3 == 1,

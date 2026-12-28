@@ -880,3 +880,52 @@ fn test_manifold_subnormal_projection_and_non_finite_points() {
     assert!(!sphere.contains(&inf));
     assert!(sphere.verify(&inf).is_fail());
 }
+
+// ============================================================================
+// Manifold Tests (review round 4, R4.6–R4.7)
+// ============================================================================
+
+// Through the published surface, as the reviewer's `js.mjs` did: a NaN in
+// a slot no constraint reads is off the manifold — on a pure-vector
+// manifold, a scalar one, and one with no constraint (distance was `0`,
+// containment and verification passed) — and a magnitude projection lands
+// where the answer is representable (`[NaN, inf, NaN, …]` for `0.5` at
+// target `1e308`; `9.999999939225289e-9` for `MAX` at target `1e-8`).
+#[wasm_bindgen_test]
+fn test_manifold_non_finite_coefficient_and_exact_magnitude_projection() {
+    use cliffy_wasm::Manifold;
+
+    let nan = [0.0, f64::NAN, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    for manifold in [
+        Manifold::new("none"),
+        Manifold::new("vector").with_pure_vector(),
+        Manifold::new("scalar").with_scalar(0.0),
+    ] {
+        assert!(
+            manifold.distance(&nan).is_nan(),
+            "distance {}",
+            manifold.distance(&nan)
+        );
+        assert!(!manifold.contains(&nan));
+        let result = manifold.verify(&nan);
+        assert!(!result.is_pass(), "verified as pass");
+        assert_eq!(
+            result
+                .error()
+                .expect("a failure carries its error")
+                .distance(),
+            f64::INFINITY
+        );
+    }
+
+    let large = Manifold::new("large").with_magnitude(1e308);
+    assert_eq!(
+        large.project(&[0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+        vec![0.0, 1e308, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    );
+    let small = Manifold::new("small").with_magnitude(1e-8);
+    assert_eq!(
+        small.project(&[0.0, f64::MAX, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+        vec![0.0, 1e-8, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    );
+}

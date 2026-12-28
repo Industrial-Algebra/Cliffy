@@ -59,20 +59,25 @@ impl Manifold {
         self
     }
 
-    /// Check if a point lies on the manifold
+    /// Check if a point lies on the manifold: its distance is below the
+    /// tolerance. A point with a non-finite coefficient never lies on a
+    /// manifold, whatever its constraints read.
     #[must_use]
     pub fn contains(&self, point: &GA3) -> bool {
-        self.constraints
-            .iter()
-            .all(|c| c.distance(point) < self.tolerance)
+        self.distance(point) < self.tolerance
     }
 
     /// Calculate distance from the manifold: the largest constraint distance
     ///
-    /// `NaN` when the point has a `NaN` coefficient. `inf` when a constraint
-    /// distance overflows.
+    /// `NaN` when the point has a coefficient that is not finite — on no
+    /// manifold, whatever its constraints read, so this is decided before
+    /// any constraint is consulted. `inf` when a constraint distance
+    /// overflows.
     #[must_use]
     pub fn distance(&self, point: &GA3) -> f64 {
+        if !is_finite(point) {
+            return f64::NAN;
+        }
         self.constraints
             .iter()
             .map(|c| c.distance(point))
@@ -90,7 +95,7 @@ impl Manifold {
             // Max iterations
             let mut changed = false;
             for constraint in &self.constraints {
-                if !constraint.satisfied(&result) {
+                if constraint.distance(&result) >= self.tolerance {
                     result = constraint.project(&result);
                     changed = true;
                 }
@@ -108,13 +113,13 @@ impl Manifold {
     pub fn verify(&self, point: &GA3) -> TestResult {
         let dist = self.distance(point);
         if dist.is_nan() {
-            // A point with a `NaN` coefficient is on no manifold, and has
-            // no distance to report: say so, with `INFINITY` as the
+            // A point with a non-finite coefficient is on no manifold, and
+            // has no distance to report: say so, with `INFINITY` as the
             // distance.
             let mut error = GeometricError::from_multivector(
                 point,
                 format!(
-                    "Point has a NaN coefficient, so it is not on manifold '{}'",
+                    "Point has a non-finite coefficient, so it is not on manifold '{}'",
                     self.name
                 ),
             );
@@ -134,6 +139,11 @@ impl Manifold {
             TestResult::Fail(error)
         }
     }
+}
+
+/// Whether every coefficient of the point is finite.
+fn is_finite(point: &GA3) -> bool {
+    (0..8).all(|i| point.get(i).is_finite())
 }
 
 /// The larger of two constraint distances; `NaN` when either is `NaN`
@@ -178,26 +188,35 @@ impl ManifoldConstraint for MagnitudeConstraint {
 
     #[allow(clippy::arithmetic_side_effects)] // GA domain arithmetic: custom Multivector operators, pure and panic-free
     fn project(&self, point: &GA3) -> GA3 {
+        // The ordinary path: one scale factor, `target / norm`. It is
+        // usable only when it is a normal, finite number — `1e308 / 0.5`
+        // overflows to `inf` and turns the projection into `inf` and
+        // `NaN`, and `1e-8 / MAX` is subnormal, with no digits left to
+        // scale by (the projection came out `9.999999939225289e-9`).
         let mag = point.coefficient_norm();
-        if mag.is_finite() && mag > 1e-10 {
-            point * (self.target / mag)
-        } else {
-            // The norm is `0` or `inf` — under- or overflow of the naive
-            // square, for a point at a tiny or huge scale — or the point is
-            // zero. Rescale by the largest coefficient first: the scaled
-            // point has a norm in `[1, 2]` and the projection is exact in
-            // direction. Nothing to project when that coefficient is zero
-            // or not finite. Divide each coefficient by the largest: the
-            // reciprocal `1.0 / largest` overflows to `inf` once `largest`
-            // is subnormal, and turned the projection into NaNs.
-            let largest = (0..8).map(|i| point.get(i).abs()).fold(0.0, furthest);
-            if !largest.is_finite() || largest == 0.0 {
-                return point.clone();
-            }
-            let scaled = GA3::from_coefficients((0..8).map(|i| point.get(i) / largest).collect());
-            let scaled_mag = scaled.coefficient_norm();
-            scaled * (self.target / scaled_mag)
+        let factor = self.target / mag;
+        if mag.is_finite() && factor.is_normal() {
+            return point * factor;
         }
+        // Otherwise normalise the direction with bounded arithmetic, then
+        // apply the target. The norm is `0` or `inf` — under- or overflow
+        // of the naive square, for a point at a tiny or huge scale — or the
+        // point is zero, or the factor does not fit. Divide each
+        // coefficient by the largest (never multiply by the reciprocal,
+        // which overflows to `inf` once the largest is small enough): the
+        // scaled point has coefficients in `[-1, 1]` and a norm in
+        // `[1, 2√2]`, so the unit direction has coefficients of at most
+        // `1`, and `unit * target` cannot overflow for a finite target.
+        // Nothing to project when the largest coefficient is zero or not
+        // finite.
+        let largest = (0..8).map(|i| point.get(i).abs()).fold(0.0, furthest);
+        if !largest.is_finite() || largest == 0.0 {
+            return point.clone();
+        }
+        let scaled = GA3::from_coefficients((0..8).map(|i| point.get(i) / largest).collect());
+        let scaled_norm = scaled.coefficient_norm();
+        let unit = scaled * (1.0 / scaled_norm);
+        unit * self.target
     }
 
     fn description(&self) -> &'static str {
@@ -348,6 +367,14 @@ mod tests {
     // `coefficient_norm` overflowed for `(MAX, MAX, 0)` — the projection
     // was the zero vector, off the sphere — and a `1e-200` point, whose
     // norm underflows, came back unprojected. (Round 2, R2.8.)
+    fn coefficients(point: &GA3) -> [f64; 8] {
+        let mut out = [0.0; 8];
+        for (slot, value) in out.iter_mut().enumerate() {
+            *value = point.get(slot);
+        }
+        out
+    }
+
     #[test]
     fn projection_lands_on_the_manifold_at_any_scale() {
         let sphere = MagnitudeConstraint::new(5.0);
@@ -413,6 +440,89 @@ mod tests {
             TestResult::Fail(error) => assert_eq!(error.distance, f64::INFINITY),
             other => panic!("a NaN point verified as {other:?}"),
         }
+    }
+
+    // A point with a non-finite coefficient is on no manifold — whatever
+    // its constraints read. The distance reduction kept a `NaN` only when
+    // a constraint read that coefficient; `PureVectorConstraint` reads
+    // grades 0, 2 and 3, so a `NaN` at `e1` measured `0`: distance `0`,
+    // contained, verified. So did a manifold with no constraint at all,
+    // and the same in built JS. (Round 4, R4.6.)
+    #[test]
+    fn a_non_finite_coefficient_is_off_every_manifold_whatever_its_constraints_read() {
+        let manifolds = [
+            Manifold::new("none"),
+            Manifold::new("vector").with_constraint(PureVectorConstraint),
+            Manifold::new("scalar").with_constraint(ScalarConstraint::zero()),
+            Manifold::new("bivector").with_constraint(PureBivectorConstraint),
+            unit_sphere(),
+        ];
+        for coefficient in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            for slot in 0..8 {
+                let mut coefficients = [0.0; 8];
+                coefficients[slot] = coefficient;
+                let point = GA3::from_coefficients(coefficients.to_vec());
+                for manifold in &manifolds {
+                    assert!(
+                        manifold.distance(&point).is_nan(),
+                        "{coefficient} at {slot} on '{}'",
+                        manifold.name
+                    );
+                    assert!(
+                        !manifold.contains(&point),
+                        "{coefficient} at {slot} on '{}'",
+                        manifold.name
+                    );
+                    match manifold.verify(&point) {
+                        TestResult::Fail(error) => {
+                            assert_eq!(error.distance, f64::INFINITY, "{coefficient} at {slot}");
+                            assert!(
+                                error.description.contains("non-finite"),
+                                "{coefficient} at {slot}: {}",
+                                error.description
+                            );
+                        }
+                        other => panic!(
+                            "{coefficient} at {slot} on '{}' verified as {other:?}",
+                            manifold.name
+                        ),
+                    }
+                }
+            }
+        }
+    }
+
+    // A magnitude projection lands exactly where it can: the direction is
+    // normalised with bounded arithmetic before the target is applied.
+    // The scale factor `target / norm` overflowed to `inf` for `0.5 e1`
+    // at target `1e308` — a result that is exactly representable — and
+    // came back `[NaN, inf, NaN, …]`; and it was subnormal for `MAX e1`
+    // at target `1e-8`, so the projection was `9.999999939225289e-9`, seven
+    // parts in a billion off. (Round 4, R4.7; on `develop` too.)
+    #[test]
+    fn a_magnitude_projection_is_exact_where_the_answer_is_representable() {
+        let at = |target: f64| Manifold::new("m").with_constraint(MagnitudeConstraint::new(target));
+        let large = at(1e308);
+        let projected = large.project(&vector(0.5, 0.0, 0.0));
+        assert_eq!(
+            coefficients(&projected),
+            [0.0, 1e308, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        );
+        assert!(large.contains(&projected));
+
+        let small = at(1e-8);
+        let projected = small.project(&vector(f64::MAX, 0.0, 0.0));
+        assert_eq!(
+            coefficients(&projected),
+            [0.0, 1e-8, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        );
+        assert!(small.contains(&projected));
+
+        // The ordinary path is unchanged: `x * (target / |x|)`.
+        let ordinary = at(5.0);
+        let x = vector(1.0, 2.0, 3.0);
+        let expected = x.clone() * (5.0 / x.coefficient_norm());
+        assert_eq!(coefficients(&ordinary.project(&x)), coefficients(&expected));
     }
 
     #[test]

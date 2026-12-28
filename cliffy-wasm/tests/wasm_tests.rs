@@ -1017,3 +1017,46 @@ fn test_manifold_correction_layout_forbidden_grades_and_overflow() {
     assert!(vectors.contains(&boundary));
     assert!(vectors.verify(&boundary).is_pass());
 }
+
+// The JS-facing rare and impossible tests report what the Rust estimator
+// reports (review round 5, R5.18). `testRare` decided `verified` by
+// `failureRate <= bound` — by which one clean sample verified any bound,
+// the rule the Rust report dropped in round 2 — and both took zero
+// samples: `verified: true` with `failureRate: NaN`.
+#[wasm_bindgen_test]
+fn test_rare_and_impossible_report_the_estimators_verdict() {
+    use cliffy_wasm::{test_impossible, test_rare};
+    use js_sys::Function;
+
+    let clean = Function::new_with_args("", "return true");
+    let failing = Function::new_with_args("", "return false");
+
+    // One clean sample confirms nothing.
+    let one = test_rare("rare", 0.1, &clean, 1).unwrap();
+    assert!(!one.verified(), "one clean sample verified a bound");
+    assert_eq!((one.samples(), one.failures()), (1, 0));
+    assert_eq!(one.failure_rate(), 0.0);
+
+    // A thousand clean samples at `0.05` verify it (amari-flynn 0.25's
+    // estimator, as the Rust report).
+    let thousand = test_rare("rare", 0.05, &clean, 1_000).unwrap();
+    assert!(thousand.verified(), "a thousand clean samples at 0.05");
+    // A thousand failures at `0.1` do not.
+    assert!(!test_rare("rare", 0.1, &failing, 1_000).unwrap().verified());
+
+    // Zero samples verify nothing: an error, not a report.
+    assert!(
+        test_rare("rare", 0.1, &clean, 0).is_err(),
+        "zero samples gave a report"
+    );
+    assert!(
+        test_impossible("impossible", &clean, 0).is_err(),
+        "zero samples gave a report"
+    );
+    assert!(test_impossible("impossible", &clean, 100)
+        .unwrap()
+        .verified());
+    assert!(!test_impossible("impossible", &failing, 100)
+        .unwrap()
+        .verified());
+}

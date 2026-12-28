@@ -223,6 +223,14 @@ macro_rules! geometric_test {
 
 /// Verify an invariant and panic with geometric error info on failure
 ///
+/// Asserts that **no sample violated the invariant** — the report's raw
+/// failures — and nothing more. It does not assert that a rare
+/// invariant's probability bound is *verified*: one clean sample violates
+/// nothing and confirms nothing, so this passes where the report says
+/// `verified: false` (`Inconclusive`). A verified bound is
+/// [`Invariant::verify`](crate::invariants::Invariant::verify)'s report
+/// to read, not this assertion's. (Review round 5, R5.18.)
+///
 /// # Example
 ///
 /// ```rust

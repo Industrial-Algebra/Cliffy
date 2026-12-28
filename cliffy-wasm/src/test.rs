@@ -372,6 +372,16 @@ impl Manifold {
     }
 }
 
+/// Zero samples verify nothing: an error, not a report.
+fn require_samples(samples: usize) -> Result<(), JsValue> {
+    if samples == 0 {
+        return Err(JsValue::from_str(
+            "sample count must be at least 1: zero samples verify nothing",
+        ));
+    }
+    Ok(())
+}
+
 /// Create the unit sphere manifold (pure vectors with magnitude 1)
 #[wasm_bindgen(js_name = unitSphere)]
 #[must_use]
@@ -391,17 +401,22 @@ pub fn rotor_manifold() -> Manifold {
 /// Run an impossible invariant test
 ///
 /// The check function should return a boolean (true = pass, false = fail).
-/// This will run the check `samples` times and fail if ANY invocation fails.
+/// This will run the check `samples` times; `verified` is `true` when no
+/// sample failed — the rule of `Invariant::verify` in Rust for this
+/// category.
 /// # Errors
 ///
-/// Returns a `JsValue` when the check callback throws, or when any sample
-/// of the "impossible" invariant fails.
+/// Returns a `JsValue` when the check callback throws, when `samples` is
+/// zero (zero samples verify nothing — review round 5, R5.18: this
+/// returned a report with `verified: true` and `failureRate: NaN`), or
+/// when any sample of the "impossible" invariant fails.
 #[wasm_bindgen(js_name = testImpossible)]
 pub fn test_impossible(
     name: &str,
     check: &Function,
     samples: usize,
 ) -> Result<InvariantTestReport, JsValue> {
+    require_samples(samples)?;
     let mut failures = 0;
 
     for _ in 0..samples {
@@ -428,11 +443,16 @@ pub fn test_impossible(
 /// Run a rare invariant test with probability bound
 ///
 /// The check function should return a boolean (true = pass, false = fail).
-/// This will run the check `samples` times and fail if failure rate exceeds bound.
+/// This will run the check `samples` times. `verified` is the estimator's
+/// verdict on the bound — amari-flynn's Monte Carlo check, exactly what
+/// `RareInvariant::verify_probabilistic` reports in Rust
+/// (`cliffy_test::invariants::rare_bound_is_verified`) — and not `failureRate <=
+/// bound`: by that rule one clean sample verified any bound (review round
+/// 5, R5.18). `failureRate` is reported for whoever wants the raw count.
 /// # Errors
 ///
-/// Returns a `JsValue` when the check callback throws, or when the observed
-/// failure rate exceeds the declared probability bound.
+/// Returns a `JsValue` when the check callback throws, or when `samples`
+/// is zero (zero samples verify nothing).
 #[wasm_bindgen(js_name = testRare)]
 pub fn test_rare(
     name: &str,
@@ -440,6 +460,7 @@ pub fn test_rare(
     check: &Function,
     samples: usize,
 ) -> Result<InvariantTestReport, JsValue> {
+    require_samples(samples)?;
     let mut failures = 0;
 
     for _ in 0..samples {
@@ -459,7 +480,11 @@ pub fn test_rare(
         samples,
         failures,
         failure_rate,
-        verified: failure_rate <= probability_bound,
+        verified: cliffy_test::invariants::rare_bound_is_verified(
+            samples,
+            failures,
+            probability_bound,
+        ),
     })
 }
 

@@ -36,6 +36,30 @@ fn require_samples(samples: usize) {
     );
 }
 
+/// Whether a violation bound is verified, from counts already made.
+///
+/// What [`RareInvariant::verify_probabilistic`] reports as `verified`,
+/// for a caller that samples itself: the same estimator — amari-flynn's
+/// `MonteCarloVerifier` — on `samples` draws of which `failures` violate,
+/// against `bound`. The Rust report and the wasm `testRare` decide by this
+/// one rule. (Review round 5, R5.18: the latter decided by
+/// `failureRate <= bound`, by which one clean sample verified any bound —
+/// the rule the report dropped in round 2.) It is not the rule of
+/// [`crate::verify_invariant!`], which asserts only that no sample
+/// violated the invariant.
+///
+/// # Panics
+///
+/// Panics on a zero sample count.
+#[must_use]
+pub fn rare_bound_is_verified(samples: usize, failures: usize, bound: f64) -> bool {
+    require_samples(samples);
+    let drawn = AtomicUsize::new(0);
+    let verified = MonteCarloVerifier::new(samples)
+        .verify_violation_bound(|| drawn.fetch_add(1, Ordering::Relaxed) < failures, bound);
+    verified == VerificationResult::Verified
+}
+
 /// Trait for invariants that can be verified
 pub trait Invariant {
     /// Name of the invariant
@@ -596,6 +620,29 @@ mod tests {
         });
         let _ = inv.verify_with_smt(1000);
         assert_eq!(calls.load(Ordering::Relaxed), 1000);
+    }
+
+    // The verdict from counts is the verdict from sampling: the same
+    // estimator, on the same evidence. (Review round 5, R5.18.)
+    #[test]
+    fn rare_verdict_from_counts_is_the_verdict_from_sampling() {
+        for (samples, failures) in [(1, 0), (184, 0), (185, 0), (1_000, 0), (1_000, 7), (50, 1)] {
+            let drawn = AtomicUsize::new(0);
+            let invariant = RareInvariant::new("counts", 0.1, move || {
+                if drawn.fetch_add(1, Ordering::Relaxed) < failures {
+                    TestResult::Fail(GeometricError::new(1.0, "fails"))
+                } else {
+                    TestResult::Pass
+                }
+            });
+            let (_, cross) = invariant.verify_with_smt(samples);
+            let from_counts = rare_bound_is_verified(samples, failures, 0.1);
+            assert_eq!(
+                from_counts,
+                cross == VerificationResult::Verified,
+                "{samples} samples, {failures} failures"
+            );
+        }
     }
 
     // The report says how `verified` was decided (review round 3, R3.16):

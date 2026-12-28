@@ -275,10 +275,12 @@ where
     ///   `p̂`. It is a different interval from the Hoeffding one the
     ///   verdict used, and tighter: 100 clean samples read `(0, 0.037)`
     ///   here while the verdict's upper bound is `0.1358`.
-    /// - `confidence_level` is `1 − 2·exp(−2n(bound − p̂)²)`: the
+    /// - `confidence_level` is `max(0, 1 − 2·exp(−2n(bound − p̂)²))`: the
     ///   confidence at which the observed gap to the bound is
-    ///   Hoeffding-significant. It is not the confidence of `verified`,
-    ///   which is fixed.
+    ///   Hoeffding-significant, floored at zero — the tail formula is
+    ///   negative when the sample is too small to see the gap at all (one
+    ///   clean sample against a bound of `0.1` reads `−0.96` before the
+    ///   floor). It is not the confidence of `verified`, which is fixed.
     ///
     /// To reproduce a verdict from a report, use the rule above on
     /// `failure_rate` and `samples`; neither diagnostic carries it.
@@ -363,7 +365,8 @@ where
         // Compute confidence level from Hoeffding bound
         let epsilon = (self.probability_bound - failure_rate).abs();
         let hoeffding = hoeffding_bound(samples, epsilon);
-        // Hoeffding gives P(|X̄ - μ| ≥ ε) ≤ bound, so confidence = 1 - bound
+        // Hoeffding gives P(|X̄ - μ| ≥ ε) ≤ bound, so confidence = 1 - bound,
+        // floored at 0: the bound exceeds 1 when n·ε² is small.
         let conf_level = (1.0 - hoeffding).clamp(0.0, 1.0);
 
         (
@@ -654,6 +657,23 @@ mod tests {
             (confidence - 0.7293).abs() < 1e-4,
             "not the decision's 0.95"
         );
+    }
+
+    // The gap confidence is floored at zero, and the formula without the
+    // floor is not what the report carries. One clean sample against a
+    // bound of `0.1`: `1 − 2·exp(−2·1·0.1²)` is `−0.9604`, the report says
+    // `0.0`, and the verdict is `Inconclusive`. (Review round 4, R4.16:
+    // both rustdocs stated the formula without its floor.)
+    #[test]
+    fn the_gap_confidence_is_floored_at_zero() {
+        let rare = RareInvariant::new("r", 0.1, || TestResult::Pass);
+        let (report, verdict) = rare.verify_with_smt(1);
+        let raw = 1.0 - 2.0 * (-2.0 * 1.0_f64 * 0.1 * 0.1).exp();
+        assert!((raw + 0.960_397_346_613_510_5_f64).abs() < 1e-15, "{raw}");
+        assert!(raw < 0.0);
+        assert_eq!(report.confidence_level, Some(0.0));
+        assert_eq!(verdict, VerificationResult::Inconclusive);
+        assert!(!report.verified);
     }
 
     // A skipped sample is not a failure: the probability is unconditional

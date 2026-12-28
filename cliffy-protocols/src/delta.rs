@@ -174,28 +174,35 @@ impl StateDelta {
     ///
     /// An encoding *reconstructs* `to` when applying it to `from` gives
     /// every coefficient of `to` to within [`FIDELITY_TOLERANCE`] of the
-    /// target's largest coefficient — a test made exactly, on the three
-    /// numbers, never on the rounded product. Both candidates are tried
-    /// while the two states are in hand:
+    /// target's largest coefficient. The test is made exactly on its three
+    /// binary64 numbers — the deviation, the tolerance, the scale — never
+    /// on the rounded product; the deviation itself, `to − reconstruction`,
+    /// is a rounded subtraction, so the coefficient error it stands for
+    /// can exceed the bound by up to half an ulp of the deviation (one
+    /// part in `1e20` of it at the bound). Both candidates are tried while
+    /// the two states are in hand:
     ///
     /// - Of the encodings that reconstruct `to`, the one whose
     ///   reconstruction sits closer, coefficient by coefficient, is
     ///   chosen; `Additive` wins a tie. (Review round 3, R3.10: `1.0 ->
     ///   1e-6` used to take the additive form, 135,795 ulps off and within
     ///   tolerance, over a compressed form two ulps off.)
-    /// - `Additive` is exact whenever `to - from` does not overflow and
-    ///   `from + (to - from)` does not cancel. Under cancellation it loses
-    ///   the target entirely — the additive delta of `1.0 -> 1e-20` is
-    ///   `-1.0`, which reconstructs `0.0`.
+    /// - `Additive` is measured by the same tolerance, not exact by
+    ///   construction: `0.2 + (0.9 - 0.2)` is `0.8999999999999999`, one ulp
+    ///   short, with no overflow and no cancellation. Under cancellation
+    ///   it loses the target entirely — the additive delta of `1.0 ->
+    ///   1e-20` is `-1.0`, which reconstructs `0.0`.
     /// - `Compressed` is a pure rescale, so it is faithful only when `to`
     ///   is a non-negative scalar multiple of `from`.
-    /// - Neither reconstructs when the transition changes direction under
-    ///   cancellation (`(1, 1) -> (1e-20, 0)`), overflows (`MAX -> -MAX`),
-    ///   needs a factor too small to be an `f64` (`1e300 -> 1e-26`), or
-    ///   lands outside the tolerance at a subnormal scale
-    ///   (`1.78e-307 -> 2.47e-314`, one quantum off). Those pairs are
-    ///   refused — a delta is never emitted that reconstructs something
-    ///   else.
+    /// - Neither reconstructs when the transition changes direction —
+    ///   `(1, 1) -> (1e-20, 0)` under cancellation, `2^-1019 ->
+    ///   -5,000,000,001·2^-1074` by a sign a rescale cannot carry and a
+    ///   difference one quantum outside the exact bound — overflows
+    ///   (`MAX -> -MAX`), or needs a factor too small to be an `f64`
+    ///   (`1e300 -> 1e-26`). Those pairs are refused — a delta is never
+    ///   emitted that reconstructs something else. A subnormal scale alone
+    ///   refuses nothing: `1.78e-307 -> 2.47e-314` takes the compressed
+    ///   form and reconstructs exactly.
     ///
     /// # Errors
     ///
@@ -312,12 +319,13 @@ pub fn compute_delta(from: &GA3, to: &GA3) -> GA3 {
 ///
 /// How far, as a fraction of the target's largest coefficient, a
 /// reconstruction may sit from the target and still count as
-/// reconstructing it. The anchors, measured: an encoding that works lands
-/// within ~1e-15
-/// relative (a few ulp through log/exp); the loosest accepted case seen is
-/// `1e300 -> 1` at 2.4e-14 (107 ulp of 1.0); the nearest rejected case is
-/// 1.6e-5. 1e-10 sits four decades above the worst acceptance and five
-/// below the nearest rejection.
+/// reconstructing it. The anchors, measured and pinned
+/// (`fidelity_anchors_are_as_stated`): an encoding that works lands within
+/// ~1e-15 relative (a few ulp through log/exp); the loosest accepted case
+/// at an ordinary scale is `1e300 -> 1` at 2.4e-14 (107 ulp of 1.0); and
+/// the bound is the boundary itself — `(1e20, 0) -> (1, 1e-10)` is
+/// accepted with a deviation exactly `1e-10`, and one ulp more in the
+/// target is refused.
 pub const FIDELITY_TOLERANCE: f64 = 1e-10;
 
 /// The compressed (log-space) transform taking `from` towards `to`, when
@@ -522,8 +530,13 @@ impl std::error::Error for DeltaApplyError {}
 /// cannot be applied. Every encoding refuses a non-finite result — a state
 /// that is not eight finite coefficients is not a state. A `Compressed`
 /// delta is applied only if `exp(transform)` is a usable factor; there is
-/// no fallback to another operation. Deltas from [`StateDelta::between`]
-/// never fail here.
+/// no fallback to another operation.
+///
+/// A delta from [`StateDelta::between`] never fails on the state it was
+/// computed from, under the same arithmetic. On any other state it can:
+/// `between(0, MAX)` applied to `MAX` is [`DeltaApplyError::NonFiniteResult`].
+/// A delta carries no source state to check against, so a caller applying
+/// one elsewhere — a stale or concurrent base — handles `Err`.
 ///
 /// # Errors
 ///
@@ -1096,6 +1109,185 @@ mod tests {
             FIDELITY_TOLERANCE,
             to
         ));
+    }
+
+    // The criterion is the *rounded* deviation, compared exactly. The
+    // deviation `to − reconstruction` is itself a binary64 subtraction,
+    // rounded before it is compared, so the actual coefficient error can
+    // exceed the bound by up to half an ulp of the deviation. (Review
+    // round 4, R4.10: the rustdoc read as a guarantee on the coefficients;
+    // `(1e20, −1e-10) → (1, 1e-10)` takes the compressed form, whose `y`
+    // reconstructs `−9.999999999999992e-31` — an exact error `1e-30` past
+    // the bound — and the subtraction rounds it to exactly `1e-10`.)
+    #[test]
+    fn the_fidelity_criterion_is_on_the_rounded_deviation() {
+        let from = v(1e20, -1e-10, 0.0);
+        let to = v(1.0, 1e-10, 0.0);
+        let delta = StateDelta::between(
+            &from,
+            &to,
+            VectorClock::new(),
+            VectorClock::new(),
+            Uuid::nil(),
+        )
+        .expect("representable");
+        assert_eq!(delta.encoding, DeltaEncoding::Compressed);
+        let mut state = from.clone();
+        apply_delta(&mut state, &delta).expect("applicable");
+        assert_eq!(
+            state.get(1).to_bits(),
+            0.999_999_999_999_999_2_f64.to_bits()
+        );
+        assert_eq!(
+            state.get(2).to_bits(),
+            (-9.999_999_999_999_992e-31_f64).to_bits(),
+            "0xb9b4484bfeebc29b"
+        );
+        // The rounded deviation sits exactly at the bound; the exact one
+        // is past it. `0.2 + 0.1`-style, there is no representable number
+        // between the reconstruction's `y` and `to`'s but the rounded one.
+        assert_eq!(((to.get(2) - state.get(2)).abs() - to.get(2)).to_bits(), 0);
+        assert!(within_tolerance(
+            (to.get(2) - state.get(2)).abs(),
+            FIDELITY_TOLERANCE,
+            1.0
+        ));
+        // Additive loses `x` entirely here, so neither encoding meets an
+        // exact coefficient-error bound; the pair is not refused.
+        assert!(!within_tolerance(
+            (to.get(1) - (from.get(1) + (to.get(1) - from.get(1)))).abs(),
+            FIDELITY_TOLERANCE,
+            1.0
+        ));
+    }
+
+    // Additive fidelity is measured, not automatic, and the refused pairs
+    // are the ones that are refused. (Review round 4, R4.11: the rustdoc
+    // listed `1.78e-307 -> 2.47e-314` as refused — it takes the compressed
+    // form and reconstructs exactly — and said `Additive` was exact
+    // whenever nothing overflows or cancels; `0.2 + (0.9 − 0.2)` is
+    // `0.8999999999999999`, one ulp short, with neither.)
+    #[test]
+    fn additive_fidelity_is_measured_and_the_refused_examples_are_refused() {
+        // Additive, one ulp short, with no overflow and no cancellation.
+        let (from, to) = (GA3::scalar(0.2), GA3::scalar(0.9));
+        let delta = StateDelta::between(
+            &from,
+            &to,
+            VectorClock::new(),
+            VectorClock::new(),
+            Uuid::nil(),
+        )
+        .expect("representable");
+        assert_eq!(delta.encoding, DeltaEncoding::Additive);
+        let mut state = from;
+        apply_delta(&mut state, &delta).expect("applicable");
+        assert_eq!(
+            state.scalar_part().to_bits(),
+            0.899_999_999_999_999_9_f64.to_bits()
+        );
+        assert_eq!(
+            to.scalar_part().to_bits() - state.scalar_part().to_bits(),
+            1
+        );
+
+        // The former "refused" example: compressed, and exact.
+        let (from, to) = (GA3::scalar(1.78e-307), GA3::scalar(2.47e-314));
+        let delta = StateDelta::between(
+            &from,
+            &to,
+            VectorClock::new(),
+            VectorClock::new(),
+            Uuid::nil(),
+        )
+        .expect("representable");
+        assert_eq!(delta.encoding, DeltaEncoding::Compressed);
+        let mut state = from;
+        apply_delta(&mut state, &delta).expect("applicable");
+        assert_eq!(state.scalar_part().to_bits(), to.scalar_part().to_bits());
+        let additive = &(GA3::scalar(1.78e-307)) + &GA3::scalar(2.47e-314 - 1.78e-307);
+        assert_eq!(
+            to.scalar_part().to_bits() - additive.scalar_part().to_bits(),
+            1
+        );
+
+        // A genuine refusal, and the rustdoc's example: the sign changes,
+        // which a rescale cannot carry, and the additive form lands one
+        // quantum outside the exact bound.
+        let (from, to) = (f64::from_bits(1 << 54), -f64::from_bits(5_000_000_001));
+        assert_eq!(
+            StateDelta::between(
+                &GA3::scalar(from),
+                &GA3::scalar(to),
+                VectorClock::new(),
+                VectorClock::new(),
+                Uuid::nil(),
+            )
+            .map(|_| ()),
+            Err(DeltaApplyError::Unrepresentable)
+        );
+    }
+
+    // The anchors of `FIDELITY_TOLERANCE`, as measured: an encoding that
+    // lands exactly at the bound is accepted, one ulp more is refused, and
+    // `1e300 -> 1` — 107 ulps of `1.0`, `2.4e-14` relative — is the
+    // loosest case at an ordinary scale. (Review round 4, R4.11: the
+    // nearest rejection was stated as `1.6e-5`.)
+    #[test]
+    fn fidelity_anchors_are_as_stated() {
+        let build = |from: f64, to: f64| {
+            StateDelta::between(
+                &v(from, 0.0, 0.0),
+                &v(1.0, to, 0.0),
+                VectorClock::new(),
+                VectorClock::new(),
+                Uuid::nil(),
+            )
+        };
+        let at_the_bound =
+            build(1e20, 1e-10).expect("a deviation exactly at the bound is accepted");
+        assert_eq!(at_the_bound.encoding, DeltaEncoding::Compressed);
+        assert_eq!(
+            build(1e20, f64::from_bits(1e-10_f64.to_bits() + 1)).map(|_| ()),
+            Err(DeltaApplyError::Unrepresentable),
+            "one ulp more is refused"
+        );
+        let wide = StateDelta::between(
+            &GA3::scalar(1e300),
+            &GA3::scalar(1.0),
+            VectorClock::new(),
+            VectorClock::new(),
+            Uuid::nil(),
+        )
+        .expect("representable");
+        assert_eq!(wide.encoding, DeltaEncoding::Compressed);
+        let mut state = GA3::scalar(1e300);
+        apply_delta(&mut state, &wide).expect("applicable");
+        assert_eq!(state.scalar_part().to_bits() - 1.0_f64.to_bits(), 107);
+    }
+
+    // A delta built by `between` never fails on the state it was computed
+    // from — and can on any other. `between(0, MAX)` applied to `MAX`
+    // overflows. (Review round 4, R4.12: "never fail here" was
+    // unconditional.) Refusal is the right outcome: a `StateDelta` carries
+    // no source state to check against.
+    #[test]
+    fn a_built_delta_may_fail_on_another_base() {
+        let clocks = || (VectorClock::new(), VectorClock::new(), Uuid::nil());
+        let (fc, tc, node) = clocks();
+        let delta = StateDelta::between(&GA3::scalar(0.0), &GA3::scalar(f64::MAX), fc, tc, node)
+            .expect("representable");
+        let mut state = GA3::scalar(0.0);
+        apply_delta(&mut state, &delta).expect("on its own base, never fails");
+        assert_eq!(state.scalar_part().to_bits(), f64::MAX.to_bits());
+
+        let mut other = GA3::scalar(f64::MAX);
+        let before = bits(&other);
+        assert_eq!(
+            apply_delta(&mut other, &delta),
+            Err(DeltaApplyError::NonFiniteResult)
+        );
+        assert_eq!(bits(&other), before);
     }
 
     // The tolerance test itself, exactly: `deviation <= tolerance * scale`

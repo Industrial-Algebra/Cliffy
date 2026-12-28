@@ -157,8 +157,9 @@ pub struct InvariantTestReport {
     pub confidence_interval: Option<(f64, f64)>,
 
     /// The confidence at which the observed gap to the bound is
-    /// significant (0.0 to 1.0): `1 − 2·exp(−2n (bound − rate)²)`,
-    /// Hoeffding's tail at that gap.
+    /// significant (0.0 to 1.0): `max(0, 1 − 2·exp(−2n (bound − rate)²))`,
+    /// Hoeffding's tail at that gap, floored at zero — the tail formula
+    /// alone is negative when the sample is too small to see the gap.
     ///
     /// A diagnostic, and not the confidence of `verified`, which is fixed
     /// at 0.95.

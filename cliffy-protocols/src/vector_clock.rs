@@ -5,10 +5,22 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use uuid::Uuid;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VectorClock {
     pub clocks: HashMap<Uuid, u64>,
 }
+
+/// Equality as clocks: two clocks are equal when they hold the same ticks.
+/// A zero entry is an absent one, so `{a: 1, b: 0}` **is** equal to
+/// `{a: 1}` — the way every comparison in this crate reads a clock. For
+/// the maps themselves, compare [`VectorClock::clocks`].
+impl PartialEq for VectorClock {
+    fn eq(&self, other: &Self) -> bool {
+        self.same_ticks(other)
+    }
+}
+
+impl Eq for VectorClock {}
 
 impl Default for VectorClock {
     fn default() -> Self {
@@ -54,9 +66,8 @@ impl VectorClock {
     }
 
     /// Whether this clock holds exactly the ticks `other` holds: each at
-    /// or before the other. The equality of clocks *as clocks* — [`Eq`]'s
-    /// is on the map, so `{a: 1, b: 0}` is not `==` to `{a: 1}`, while
-    /// every comparison in this crate treats them alike.
+    /// or before the other. What [`PartialEq`] is; by name, for the reader
+    /// who wants the ticks said outright.
     #[must_use]
     pub fn same_ticks(&self, other: &Self) -> bool {
         self.at_or_before(other) && other.at_or_before(self)
@@ -135,5 +146,32 @@ mod tests {
         let wire = serde_json::to_string(&a1_b0).unwrap();
         let back: VectorClock = serde_json::from_str(&wire).unwrap();
         assert!(back.at_or_before(&a1) && a1.at_or_before(&back));
+    }
+
+    // Equality is the ticks. (Round 4 made `==` structural and left the
+    // by-value comparison to `same_ticks`; round 5, Q1: every reader of a
+    // clock wants the ticks, and a store that compared padded clocks
+    // structurally refused its own seed back — see `storage.rs`.)
+    #[test]
+    fn equal_clocks_hold_the_same_ticks() {
+        let (a, b) = (Uuid::nil(), Uuid::from_u128(1));
+        let a1 = clock(&[(a, 1)]);
+        let a1_b0 = clock(&[(a, 1), (b, 0)]);
+        let b0 = clock(&[(b, 0)]);
+        let empty = VectorClock::new();
+
+        assert_eq!(a1_b0, a1);
+        assert_eq!(b0, empty);
+        assert_eq!(VectorClock::new(), VectorClock::default());
+        assert_ne!(a1_b0, clock(&[(a, 2)]));
+        assert_ne!(a1_b0, a1.merge(&clock(&[(b, 1)])));
+        assert!(
+            a1_b0.same_ticks(&a1),
+            "the by-name form of the same comparison"
+        );
+
+        // The maps are not the clocks.
+        assert_ne!(a1_b0.clocks, a1.clocks);
+        assert_eq!(a1_b0.clocks, clock(&[(a, 1), (b, 0)]).clocks);
     }
 }

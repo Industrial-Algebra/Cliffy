@@ -393,7 +393,7 @@ fn max_abs(mv: &GA3) -> f64 {
     (0..8).map(|index| mv.get(index).abs()).fold(0.0, f64::max)
 }
 
-fn all_finite(mv: &GA3) -> bool {
+pub(crate) fn all_finite(mv: &GA3) -> bool {
     (0..8).all(|index| mv.get(index).is_finite())
 }
 
@@ -486,10 +486,17 @@ pub enum DeltaApplyError {
     /// Not recorded.
     NotOneTick,
     /// [`GeometricStore::save_snapshot`](crate::storage::GeometricStore::save_snapshot):
-    /// the snapshot's clock covers an operation of the log that follows one
-    /// it does not cover. The uncovered operations would replay onto a base
-    /// that is not the state after them. Nothing is saved.
+    /// the log does not have the snapshot at any prefix of the history the
+    /// store holds. A snapshot is its state *and* its clock: neither a
+    /// clock that is not the clock after a prefix — one that names a tick
+    /// only a pending operation brings, or one from before a compaction —
+    /// nor the right clock with another value is accepted. Nothing is
+    /// saved, and acknowledged operations stay acknowledged.
     SnapshotNotPrefix,
+    /// [`GeometricStore::save_snapshot`](crate::storage::GeometricStore::save_snapshot):
+    /// the snapshot's state has a coefficient that is not finite. Such a
+    /// state is on no manifold, and does not serialize. Nothing is saved.
+    SnapshotNotFinite,
 }
 
 impl std::fmt::Display for DeltaApplyError {
@@ -516,8 +523,14 @@ impl std::fmt::Display for DeltaApplyError {
             ),
             Self::SnapshotNotPrefix => write!(
                 f,
-                "the snapshot's clock covers an operation that follows one it does not cover"
+                "the log does not have this state at this clock at any prefix it holds"
             ),
+            Self::SnapshotNotFinite => {
+                write!(
+                    f,
+                    "the snapshot's state has a coefficient that is not finite"
+                )
+            }
         }
     }
 }

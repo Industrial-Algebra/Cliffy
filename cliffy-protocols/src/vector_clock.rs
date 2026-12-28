@@ -35,44 +35,39 @@ impl VectorClock {
         }
     }
 
-    /// Whether this clock is strictly before `other`: no entry of this
-    /// clock is greater than `other`'s, and at least one is smaller. Two
-    /// concurrent clocks are not before each other — the non-strict order
-    /// is [`at_or_before`](Self::at_or_before).
+    /// A clock's count for `node` — zero when it has no entry.
     #[must_use]
-    pub fn happens_before(&self, other: &Self) -> bool {
-        let mut has_smaller = false;
-
-        // Check all entries in other
-        for (&node_id, &other_time) in &other.clocks {
-            let self_time = *self.clocks.get(&node_id).unwrap_or(&0);
-            if self_time > other_time {
-                return false;
-            }
-            if self_time < other_time {
-                has_smaller = true;
-            }
-        }
-
-        // Check entries in self that aren't in other
-        for (&node_id, &self_time) in &self.clocks {
-            if !other.clocks.contains_key(&node_id) {
-                // self has a non-zero entry that other doesn't have (implicitly 0)
-                if self_time > 0 {
-                    return false;
-                }
-            }
-        }
-
-        has_smaller
+    pub fn get(&self, node: Uuid) -> u64 {
+        self.clocks.get(&node).copied().unwrap_or(0)
     }
 
-    /// Whether this clock is at or before `other`: no entry of this clock
-    /// is greater than `other`'s. The non-strict form of
-    /// [`happens_before`](Self::happens_before), and reflexive.
+    /// Whether this clock is at or before `other`: no count of this clock
+    /// is greater than `other`'s. An absent entry is zero, so a zero entry
+    /// changes nothing — `{a: 1, b: 0}` is at or before `{a: 1}`, exactly
+    /// as `{a: 1}` is. Reflexive; the non-strict form of
+    /// [`happens_before`](Self::happens_before).
     #[must_use]
     pub fn at_or_before(&self, other: &Self) -> bool {
-        self.happens_before(other) || self == other
+        self.clocks
+            .iter()
+            .all(|(&node, &count)| count <= other.get(node))
+    }
+
+    /// Whether this clock holds exactly the ticks `other` holds: each at
+    /// or before the other. The equality of clocks *as clocks* — [`Eq`]'s
+    /// is on the map, so `{a: 1, b: 0}` is not `==` to `{a: 1}`, while
+    /// every comparison in this crate treats them alike.
+    #[must_use]
+    pub fn same_ticks(&self, other: &Self) -> bool {
+        self.at_or_before(other) && other.at_or_before(self)
+    }
+
+    /// Whether this clock is strictly before `other`: at or before it, and
+    /// not the other way round. Two concurrent clocks are not before each
+    /// other; neither are two that differ only in zero entries.
+    #[must_use]
+    pub fn happens_before(&self, other: &Self) -> bool {
+        self.at_or_before(other) && !other.at_or_before(self)
     }
 
     /// Whether this clock has no tick: no non-zero entry.
@@ -91,5 +86,54 @@ impl VectorClock {
         let mut result = self.clone();
         result.update(other);
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn clock(entries: &[(Uuid, u64)]) -> VectorClock {
+        let mut clock = VectorClock::new();
+        for &(node, n) in entries {
+            clock.clocks.insert(node, n);
+        }
+        clock
+    }
+
+    // A clock is its ticks. A zero entry is the absence of a tick, not a
+    // tick of size zero: public and deserialized clocks carry both forms,
+    // and no decision may depend on which one a sender used. (Round 4,
+    // R4.1: `at_or_before` compared structurally for equality, so
+    // `{a:1, b:0}` was neither before nor at-or-before `{a:1}`, and
+    // `{b:0}` was not at or before `{}`.)
+    #[test]
+    fn zero_entries_are_absent_entries() {
+        let (a, b) = (Uuid::nil(), Uuid::from_u128(1));
+        let a1 = clock(&[(a, 1)]);
+        let a1_b0 = clock(&[(a, 1), (b, 0)]);
+        let b0 = clock(&[(b, 0)]);
+        let empty = VectorClock::new();
+
+        assert!(b0.is_empty());
+        assert!(b0.at_or_before(&empty) && empty.at_or_before(&b0));
+        assert!(!b0.happens_before(&empty) && !empty.happens_before(&b0));
+        assert!(
+            b0.same_ticks(&empty)
+                && a1_b0.same_ticks(&a1)
+                && !a1.same_ticks(&clock(&[(a, 1), (b, 1)]))
+        );
+        assert!(a1_b0.at_or_before(&a1) && a1.at_or_before(&a1_b0));
+        assert!(!a1_b0.happens_before(&a1) && !a1.happens_before(&a1_b0));
+        assert!(
+            !a1_b0.at_or_before(&b0),
+            "a real tick is not covered by a zero entry"
+        );
+        assert!(!a1_b0.is_empty());
+
+        // Through the wire, as a peer would send it.
+        let wire = serde_json::to_string(&a1_b0).unwrap();
+        let back: VectorClock = serde_json::from_str(&wire).unwrap();
+        assert!(back.at_or_before(&a1) && a1.at_or_before(&back));
     }
 }

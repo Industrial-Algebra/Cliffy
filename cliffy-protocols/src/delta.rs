@@ -60,11 +60,17 @@ pub struct StateDelta {
     pub transform: GA3,
     /// Type of delta encoding
     pub encoding: DeltaEncoding,
-    /// Source state clock (for causal ordering)
+    /// The clock of the state the delta was computed on. A
+    /// [`GeometricStore`](crate::storage::GeometricStore) applies the delta
+    /// only to a state whose clock reaches this one.
     pub from_clock: VectorClock,
-    /// Target state clock
+    /// The clock after the operation: `from_clock` with the source's count
+    /// up by exactly one. This is what a store requires of an operation —
+    /// see [`DeltaApplyError::NotOneTick`] — and what tells an operation
+    /// already applied from one never seen.
     pub to_clock: VectorClock,
-    /// Node that computed this delta
+    /// The node whose operation this is: the one whose count `to_clock`
+    /// advances.
     pub source_node: Uuid,
 }
 
@@ -464,6 +470,18 @@ pub enum DeltaApplyError {
     /// was applied already, or reuses a tick. Not recorded, so never applied
     /// twice.
     DuplicateOperation,
+    /// [`GeometricStore::append_operation`](crate::storage::GeometricStore::append_operation)
+    /// or replay: the delta's `to_clock` is not its `from_clock` with its
+    /// `source_node` ticked once — it carries no tick, claims more than one,
+    /// or drops one. An operation is one tick of its source; a delta that
+    /// is not cannot tell an operation already applied from one never seen.
+    /// Not recorded.
+    NotOneTick,
+    /// [`GeometricStore::save_snapshot`](crate::storage::GeometricStore::save_snapshot):
+    /// the snapshot's clock covers an operation of the log that follows one
+    /// it does not cover. The uncovered operations would replay onto a base
+    /// that is not the state after them. Nothing is saved.
+    SnapshotNotPrefix,
 }
 
 impl std::fmt::Display for DeltaApplyError {
@@ -484,6 +502,14 @@ impl std::fmt::Display for DeltaApplyError {
             Self::DuplicateOperation => {
                 write!(f, "the log's clock already covers the delta's to_clock")
             }
+            Self::NotOneTick => write!(
+                f,
+                "the delta's target clock is not its source clock plus one tick of its source"
+            ),
+            Self::SnapshotNotPrefix => write!(
+                f,
+                "the snapshot's clock covers an operation that follows one it does not cover"
+            ),
         }
     }
 }
@@ -1223,7 +1249,14 @@ mod tests {
     #[test]
     fn compressed_delta_with_a_non_scalar_transform_is_refused() {
         use crate::storage::{GeometricStore, MemoryStore};
-        let clocks = || (VectorClock::new(), VectorClock::new(), Uuid::new_v4());
+        // One tick of a fresh source, so the store's causal checks pass and
+        // the arithmetic is what refuses it.
+        let clocks = || {
+            let node = Uuid::new_v4();
+            let mut to = VectorClock::new();
+            to.tick(node);
+            (VectorClock::new(), to, node)
+        };
         for transform in [v(1.0, 0.0, 0.0), GA3::scalar(0.5) + v(0.0, 0.0, 1e-300)] {
             let (fc, tc, node) = clocks();
             let delta = StateDelta::compressed(transform.clone(), fc, tc, node);
@@ -1242,7 +1275,9 @@ mod tests {
 
             let (fc, tc, node) = clocks();
             let mut store = MemoryStore::new();
-            store.save_snapshot(&GA3::scalar(1.0), &VectorClock::new());
+            store
+                .save_snapshot(&GA3::scalar(1.0), &VectorClock::new())
+                .unwrap();
             assert_eq!(
                 store.append_operation(StateDelta::compressed(transform, fc, tc, node)),
                 Err(DeltaApplyError::CompressedExpFailed)

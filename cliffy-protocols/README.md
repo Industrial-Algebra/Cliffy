@@ -83,21 +83,40 @@ let combined = batch.combine_additive();
 ```
 
 ### Storage
-Snapshot + operation log persistence:
+Snapshot + operation log persistence. The log is the source of truth: the
+state is the latest snapshot plus the operations after it, replayed. An
+operation is one tick of its source — `to_clock` is `from_clock` with the
+source's count up by one — and a snapshot is accepted only when its clock
+covers a prefix of the log.
 
 ```rust
-use cliffy_protocols::MemoryStore;
+use cliffy_core::GA3;
+use cliffy_protocols::storage::{GeometricStore, MemoryStore, recover_state};
+use cliffy_protocols::{StateDelta, VectorClock};
 
-let store = MemoryStore::new();
+let mut store = MemoryStore::new();
+let node = uuid::Uuid::new_v4();
 
-// Save snapshots
-store.save_snapshot(&state, &clock).await;
+// Seed: no operation is applied without a snapshot to apply it to
+let from_clock = VectorClock::new();
+store.save_snapshot(&GA3::scalar(1.0), &from_clock).unwrap();
 
-// Load latest
-let snapshot = store.load_latest_snapshot().await;
+// One operation, computed on the seeded state
+let mut to_clock = from_clock.clone();
+to_clock.tick(node);
+let delta = StateDelta::between(
+    &GA3::scalar(1.0),
+    &GA3::scalar(2.0),
+    from_clock.clone(),
+    to_clock,
+    node,
+)
+.unwrap();
+store.append_operation(delta).unwrap();
 
-// Recovery from operation log
-let recovered = store.recover().await;
+// The state according to the log
+let recovered = recover_state(&store).unwrap().unwrap();
+assert_eq!(recovered.state.scalar_part(), 2.0);
 ```
 
 ### Sync Protocol

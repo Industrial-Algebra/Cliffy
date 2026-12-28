@@ -1,0 +1,3 @@
+save Ok(())
+state NaN
+compacted {"state":[null,0.0,0.0,0.0,0.0,0.0,0.0,0.0],"clock":{"clocks":{}},"id":1,"timestamp":1798420283478} back Err(Error("invalid type: null, expected f64", line: 1, column: 14))

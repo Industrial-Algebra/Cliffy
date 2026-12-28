@@ -100,8 +100,9 @@ pub enum DeltaEncoding {
     /// anything else changes the state's grade, not its scale, and
     /// [`apply_delta`] refuses it. How closely it reconstructs is a
     /// measurement, not a bound in ulps: through the log/exp round trip
-    /// `1e-11 -> 1e-20` lands four ulps off and `1 -> 1e-6` two, and
-    /// `1e300 -> 1` lands 107 ulps off (2.4e-14 relative). What is
+    /// `1e-11 -> 1e-20` lands four ulps off and `1 -> 1e-6` two, and from
+    /// `1e300`, 107 ulps off at `1` (2.4e-14 relative) and 422 at `1e-5`
+    /// (7.1e-14). What is
     /// guaranteed is the relative test [`StateDelta::between`] applies:
     /// every coefficient within [`FIDELITY_TOLERANCE`] of the target's
     /// largest. It is kept for parity with tsukoshi's `DeltaEncoding`.
@@ -178,9 +179,11 @@ impl StateDelta {
     /// binary64 numbers — the deviation, the tolerance, the scale — never
     /// on the rounded product; the deviation itself, `to − reconstruction`,
     /// is a rounded subtraction, so the coefficient error it stands for
-    /// can exceed the bound by up to half an ulp of the deviation (one
-    /// part in `1e20` of it at the bound). Both candidates are tried while
-    /// the two states are in hand:
+    /// can exceed the bound by up to half an ulp of the deviation — a
+    /// fraction of the bound that depends on how large the deviation is:
+    /// `1e-20` of it when the deviation is `1e-30`, `5e-17` when the
+    /// deviation is at the bound (review round 5, R5.13). Both candidates
+    /// are tried while the two states are in hand:
     ///
     /// - Of the encodings that reconstruct `to`, the one whose
     ///   reconstruction sits closer, coefficient by coefficient, is
@@ -192,8 +195,12 @@ impl StateDelta {
     ///   short, with no overflow and no cancellation. Under cancellation
     ///   it loses the target entirely — the additive delta of `1.0 ->
     ///   1e-20` is `-1.0`, which reconstructs `0.0`.
-    /// - `Compressed` is a pure rescale, so it is faithful only when `to`
-    ///   is a non-negative scalar multiple of `from`.
+    /// - `Compressed` is a pure rescale, so it is *exactly* faithful only
+    ///   when `to` is a non-negative scalar multiple of `from`; it is
+    ///   accepted whenever it reconstructs `to` within the tolerance,
+    ///   which a pair one rounding off collinear does — `(1e20, -5e-7)`
+    ///   → `(1, 1e-10)` takes the compressed form (review round 5,
+    ///   R5.13).
     /// - Neither reconstructs when the transition changes direction —
     ///   `(1, 1) -> (1e-20, 0)` under cancellation, `2^-1019 ->
     ///   -5,000,000,001·2^-1074` by a sign a rescale cannot carry and a
@@ -298,7 +305,16 @@ impl StateDelta {
         8 * 8 + 32
     }
 
-    /// Check if this delta is causally applicable to a state with the given clock.
+    /// Whether a state whose clock is `state_clock` reaches this delta's
+    /// `from_clock`: the prerequisite half of applicability, and only
+    /// that. A store also requires the delta to be one tick of its source
+    /// and its tick not to be covered already —
+    /// [`GeometricStore::append_operation`](crate::storage::GeometricStore::append_operation)
+    /// answers `DuplicateOperation` and `NotOneTick` to deltas this
+    /// answers `true` for, a redelivery and a jump of two ticks among
+    /// them (review round 5, R5.12). And no clock comparison certifies
+    /// *which payload* a tick carried: a source that ticks once per
+    /// operation is what makes a covered tick mean "applied".
     #[must_use]
     pub fn is_applicable_to(&self, state_clock: &VectorClock) -> bool {
         self.from_clock.at_or_before(state_clock)
@@ -321,11 +337,14 @@ pub fn compute_delta(from: &GA3, to: &GA3) -> GA3 {
 /// reconstruction may sit from the target and still count as
 /// reconstructing it. The anchors, measured and pinned
 /// (`fidelity_anchors_are_as_stated`): an encoding that works lands within
-/// ~1e-15 relative (a few ulp through log/exp); the loosest accepted case
-/// at an ordinary scale is `1e300 -> 1` at 2.4e-14 (107 ulp of 1.0); and
-/// the bound is the boundary itself — `(1e20, 0) -> (1, 1e-10)` is
-/// accepted with a deviation exactly `1e-10`, and one ulp more in the
-/// target is refused.
+/// ~1e-15 relative (a few ulp through log/exp); accepted cases from one
+/// source, `1e300`, are `2.4e-14` relative at target `1` (107 ulps of
+/// `1.0`) and `7.1e-14` at target `1e-5` (422 ulps) — examples from the
+/// probe set, not a bound in ulps: the threshold is the tolerance, and a
+/// reconstruction may sit anywhere under it (review round 5, R5.14, on
+/// the word "loosest"); and the bound is the boundary itself — `(1e20,
+/// 0) -> (1, 1e-10)` is accepted with a deviation exactly `1e-10`, and
+/// one ulp more in the target is refused.
 pub const FIDELITY_TOLERANCE: f64 = 1e-10;
 
 /// The compressed (log-space) transform taking `from` towards `to`, when
@@ -980,7 +999,8 @@ mod tests {
         let mut to_clock = from_clock.clone();
         to_clock.tick(node);
 
-        let delta = StateDelta::additive(GA3::scalar(1.0), from_clock.clone(), to_clock, node);
+        let delta =
+            StateDelta::additive(GA3::scalar(1.0), from_clock.clone(), to_clock.clone(), node);
 
         // Delta should be applicable to state with from_clock
         assert!(delta.is_applicable_to(&from_clock));
@@ -989,6 +1009,31 @@ mod tests {
         let mut higher_clock = from_clock.clone();
         higher_clock.tick(node);
         assert!(delta.is_applicable_to(&higher_clock));
+
+        // Prerequisite only: at a state that already holds the delta's
+        // tick — a redelivery — and for a jump of two ticks from a state
+        // that reaches `from_clock`, this says `true`; the store refuses
+        // both, `DuplicateOperation` and `NotOneTick`. (Review round 5,
+        // R5.12.)
+        assert!(delta.is_applicable_to(&to_clock));
+        let jump = StateDelta::additive(
+            GA3::scalar(99.0),
+            VectorClock::new(),
+            to_clock.clone(),
+            node,
+        );
+        assert!(jump.is_applicable_to(&to_clock));
+        let mut store = crate::storage::MemoryStore::new();
+        crate::storage::GeometricStore::save_snapshot(&mut store, &GA3::scalar(1.0), &to_clock)
+            .unwrap();
+        assert_eq!(
+            crate::storage::GeometricStore::append_operation(&mut store, delta),
+            Err(DeltaApplyError::DuplicateOperation)
+        );
+        assert_eq!(
+            crate::storage::GeometricStore::append_operation(&mut store, jump),
+            Err(DeltaApplyError::NotOneTick)
+        );
     }
 
     fn bits(mv: &GA3) -> Vec<u64> {

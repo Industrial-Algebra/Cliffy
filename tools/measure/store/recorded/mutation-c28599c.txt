@@ -1,0 +1,14 @@
+tree /tmp/wsa-triage-r5/head6 at c28599ca01142e6386a85bcb7499476da20ef79d
+control                      model rc=  0 pins rc=  0 SURVIVED
+tick-in-step                 model rc=  0 pins rc=101 KILLED
+tick-preflight               model rc=  0 pins rc=  0 SURVIVED
+covered                      model rc=101 pins rc=101 KILLED
+prerequisite                 model rc=101 pins rc=101 KILLED
+checkpoint                   model rc=101 pins rc=101 KILLED
+checkpoint-origin            model rc=101 pins rc=101 KILLED
+value-unchecked              model rc=101 pins rc=101 KILLED
+finite                       model rc=101 pins rc=101 KILLED
+retention                    model rc=101 pins rc=101 KILLED
+structural-eq                model rc=101 pins rc=101 KILLED
+auto-compact-threshold       model rc=101 pins rc=  0 KILLED
+append-does-not-share-step   model rc=101 pins rc=101 KILLED

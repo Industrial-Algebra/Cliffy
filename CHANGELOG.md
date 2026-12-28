@@ -131,12 +131,16 @@ All notable changes to Cliffy are documented here. Format follows
     `TYPED_ROTOR_TOLERANCE` (16 ε) and no better (amari 0.25 has no
     component-wise rotor constructor): five ulps for `(1, 2, 3, 1)`, a
     `6.1e-17` scalar for an exact half-turn, `±0.0` signs. The bound is on
-    the *rotation* — `RotorObservation::rotation_distance`, to whichever of
-    a quaternion and its negative is closer — and is empirical: measured
-    worst 2.34 ε over 67,905 observations and 2.56 ε over 1,154,377, under
-    a corrected sampler (review round 4, R4.9: the sweep's "uniform
-    `[-0.5, 0.5)`" draw was uniform on `[-1, 0.5)`, half of it at up to
-    twice the magnitude). As representatives there is no bound: at the
+    the *rotation* — `RotorObservation::rotation_distance`, the smaller of
+    the largest coefficient distances to a quaternion and to its negative,
+    compared by its own value (review round 5, R5.5: round 4 chose by the
+    sign of the dot product — the representative nearer in the Euclidean
+    norm, which is not always the nearer coefficient by coefficient) —
+    and is empirical: measured worst 2.34 ε over 67,905 observations and
+    2.56 ε over 1,154,377, under a corrected sampler (review round 4,
+    R4.9: the sweep's "uniform `[-0.5, 0.5)`" draw lay on `[-1, 0.5)`).
+    The four numbers are the same with the corrected distance, and are
+    printed by `typed_rotor_sweep_measurements` in the tree. As representatives there is no bound: at the
     hemisphere boundary the eigensolver rounds `(1e-16, -1, 0, 0)`'s scalar
     to zero and picks the other one — every sign flipped, `2.0` apart,
     `0.28` ε as rotations (R4.5). And the output's own sign is not
@@ -167,7 +171,9 @@ All notable changes to Cliffy are documented here. Format follows
     itself is a rounded subtraction, so the coefficient error can exceed
     the bound by up to half an ulp of it: `(1e20, -1e-10) → (1, 1e-10)`
     is accepted with an exact error `1e-30` past the bound, review round 4,
-    R4.10) — it chooses the one that
+    R4.10 — a fraction of the bound that depends on the deviation's size,
+    `5e-17` of it for a deviation at the bound; review round 5, R5.13) —
+    it chooses the one that
     lands closer, additive on a tie: `1 → 1e-6` takes the compressed form,
     two ulps off, over an additive form 135,795 ulps off that is within
     tolerance (review round 3, R3.5 and R3.10) — or refuses the pair
@@ -191,7 +197,9 @@ All notable changes to Cliffy are documented here. Format follows
     example-specific) (review round 3, R3.12). No per-component or bit-exact guarantee is
     made for the compressed form, and none in ulps: the guarantee is the
     relative test, and the measurements are four ulps at `1e-11 → 1e-20`,
-    two at `1 → 1e-6`, 107 at `1e300 → 1` (2.4e-14 relative; R3.13). A
+    two at `1 → 1e-6`, 107 at `1e300 → 1` (2.4e-14 relative; R3.13) and
+    422 at `1e300 → 1e-5` (7.1e-14) — examples from one probe set, not a
+    bound in ulps (review round 5, R5.14, on the word "loosest"). A
     compressed transform must be a scalar — `exp` of anything else
     changes the state's grade, not its scale, and is refused (R3.11). It
     is kept for parity with tsukoshi's `DeltaEncoding`, and
@@ -218,8 +226,12 @@ All notable changes to Cliffy are documented here. Format follows
     (were `Option<…>`). Implementors return the verdict; callers handle
     `Err` — an unseeded store is seeded with `save_snapshot` first.
     `MemoryStore` is the only implementor of the Rust trait.
-    **What the log guarantees** — round 3 wrote one replay rule and round
-    4 found four P1s in it (R4.1–R4.4), so the contract is now this:
+    **What the log guarantees** — round 3 wrote one replay rule, round 4
+    found four P1s in it and wrote four rules, and round 5 found four P1s
+    in those — two in the store's snapshot rule (R5.1, R5.2), one in the
+    rotor's distance (R5.5), one left in the magnitude projection (R5.6)
+    — so it is stated once, in the module docs of
+    `cliffy_protocols::storage`, and is this:
     - *An operation is one tick of its source.* Its `to_clock` is its
       `from_clock` with the source's count up by exactly one, every other
       count equal; anything else is refused with the new
@@ -235,23 +247,45 @@ All notable changes to Cliffy are documented here. Format follows
       `at_or_before` used to compare structurally for equality: a
       redelivery padded with a zero entry was applied twice (`3`, and `4`
       after a snapshot), and an empty prerequisite padded with one was
-      refused as missing. `VectorClock::same_ticks` is the by-value
-      equality; `Eq` is on the map.
+      refused as missing. `VectorClock::same_ticks` names the by-value
+      equality, and `==` is that equality too (review round 5, Q1: round
+      4 had left `Eq` on the map, and a padded snapshot was refused as
+      another clock); `.clocks ==` compares the maps.
     - *Replay is a function of the log.* From the snapshot, each recorded
       operation in turn is skipped when the state's clock covers it,
       refused with `DeltaApplyError::MissingPrerequisite` when the clock
       does not reach its `from_clock`, and otherwise applied — one rule,
-      shared by both replay paths and by append. An operation the clock
-      already covers is refused at append with
+      shared by both replay paths and by append, which checks the delta's
+      shape first and then replays (review round 5, R5.11). An operation
+      the clock already covers is refused at append with
       `DeltaApplyError::DuplicateOperation`. Concurrent operations are
       composed in log order; this is an operation log, not a CRDT merge —
       a rescale and an addition do not commute.
-    - *A snapshot covers a prefix of the log.* `save_snapshot` refuses
-      `DeltaApplyError::SnapshotNotPrefix` when its clock covers an
-      operation that follows one it does not cover: over `[×1e-6 by A,
-      +1 by B]` — state `1.000001` — the valid B-only snapshot `2 @ {B: 1}`
-      recovered `0.0000020000000000000008` at the same clock. Saving the
-      recovered state, and compaction, change nothing.
+    - *A snapshot is a checkpoint.* `save_snapshot` takes a state and a
+      clock only when the store's own log has them: on an empty store,
+      any state of eight finite coefficients — the seed; afterwards a
+      pair equal to what the log has at a prefix reachable from the
+      latest snapshot. Round 4's rule was that the clock cover a prefix
+      of the log, and the value was the saver's to choose. Round 5: a
+      copy of the seed resaved after a compaction rolled the state back
+      from an acknowledged one and let a redelivery in (R5.1); a clock
+      naming a tick only a pending operation brings skipped that
+      operation on replay (R5.2); the right clock with another value
+      recovered `1000` where the log said `1.000001` (R5.9). None is
+      taken now — the store reproduces what it is given, or refuses it
+      with `SnapshotNotPrefix`; a non-finite state with the new
+      `SnapshotNotFinite`, where `NaN` was saved, compacted and
+      serialized as `null`. Saving the recovered state, and compaction,
+      change nothing. A peer's snapshot is not a checkpoint of this
+      store: to start from one, start from an empty store. Pruning never
+      removes the latest snapshot — with `max_snapshots: 0` the seed was
+      pruned as it was saved, and the store then refused its first
+      append (R5.3). And the store runs in a browser (R5.4): a
+      snapshot's timestamp is read from `MemoryStoreConfig::now_ms` —
+      the system clock where there is one, `0` on `wasm32-unknown-unknown`,
+      where `SystemTime::now` panics and seeding a store, the one thing
+      it needs first, panicked with it. `cliffy-wasm/tests/wasm_store.rs`
+      seeds, appends, recovers and compacts in Chrome and Firefox.
     Where the old numbers come from, as they differ by revision — two
     concurrent `+1` from one base over `1`, compaction at one operation:
     on `develop` (`9cc98eb`) the cache applied both, state `3`, though its
@@ -294,7 +328,15 @@ All notable changes to Cliffy are documented here. Format follows
     floored at zero — one clean sample against a bound of `0.1` reads
     `−0.96` before the floor and `0.0` in the report (review round 4,
     R4.16). A `Skipped` sample is a non-failure, the probability
-    unconditional over the attempts (R3.20).
+    unconditional over the attempts (R3.20). The rule reaches JavaScript
+    too (review round 5, R5.18): `testRare`'s `verified` is the
+    estimator's verdict — it was `failureRate <= bound`, by which one
+    clean sample verified any bound — and `testRare` and `testImpossible`
+    answer an error on zero samples, where they returned a report with
+    `verified: true` and `failureRate: NaN`. `verify_invariant!` asserts
+    that no sample violated the invariant, and not that a bound is
+    verified; its doc says so (BACKLOG: an explicit inconclusive
+    outcome).
   - **The wasm32 test lane runs** (review round 2). The integration target
     had 16 compile errors on `develop` (one more at this PR's first head)
     and registered zero tests; both browser steps in CI exited 1 behind a
@@ -305,6 +347,26 @@ All notable changes to Cliffy are documented here. Format follows
     `cliffy_test::unit_sphere().project` and `cliffy_wasm::unit_sphere()
     .project` returned the zero vector — and for a `1e-200` point, which
     came back unprojected.
+  - **Manifold surfaces: one implementation, three defects, and what
+    moved** (review round 5). Round 4 made the wasm `Manifold` a wrapper
+    over the Rust one and wrote that distance, description and verdict
+    were as before. They were not, at the tolerance, and the wrapper
+    shipped three defects to JavaScript: the correction — what to add to
+    a point to reach the manifold — was stored with `e3` before the
+    bivectors, so `2 e₃`'s correction came out in the `e12` slot (R5.7;
+    `GeometricError::correction` is in GA3 basis order now); a normal
+    scale factor still overflowed the projection, `3 e₁` onto `MAX`
+    giving `inf` (R5.6); and the forbidden grades of a pure vector or
+    bivector were measured by squares that underflowed — a `1e-200`
+    scalar was distance `0` from a pure bivector, `Pass`, its
+    "projection" unchanged (R5.8). With those measured properly, two
+    changes at the default tolerance are disclosed (R5.15): two residuals
+    each under it and together over it now project to zero
+    (`[8e-11, 1, 0, 8e-11]` → `[0, 1, 0, 0]`; `develop` left both); and
+    a verdict within a rounding of the tolerance moves — on 10,000 points
+    placed exactly at `1e-10` in forbidden grades, `649b002` against this
+    PR flips 4,129, 3,561 from fail to pass and 568 from pass to fail
+    (`tools/measure/manifold`).
   - **Review round 3** (code HEAD `355e1ce`): twenty-one findings, each
     replayed with the reviewer's harness before any fix. Six were P1: a
     subnormal point projected to NaNs — the round-2 fallback multiplied
@@ -342,6 +404,37 @@ All notable changes to Cliffy are documented here. Format follows
     additive fallback; R4.15); and the round-4 contract promised that
     copying the replay harness replayed every number, which two of its
     six modes did not (R4.18).
+  - **Review round 5** (at `53f8c9f`; code HEAD `c28599c`): eighteen
+    findings, each replayed with the reviewer's harness before any fix.
+    **Not converged — 8 P1, 7 P2, 3 P3.** Of the eight P1s, four sat in
+    round 4's own fixes — the snapshot rule twice (R5.1: a copy of the
+    seed resaved after a compaction rolled the state back; R5.2: a clock
+    naming a pending operation's tick), the rotation distance (R5.5: it
+    chose its representative by the dot product), and the magnitude
+    projection, which checked the factor and not the product (R5.6); one
+    was a defect round 4 had newly shipped to JavaScript, the
+    correction's layout (R5.7); three were on paths round 4 had made
+    required or reachable — seeding the store, which panicked in a
+    browser (R5.4), the retention of the latest snapshot (R5.3), and the
+    forbidden grades' norm (R5.8). And the model test that round 4
+    called mutation-checked refused 6,521 of its 7,239 ordinary appends
+    unnoticed — it ticked a clock with `merge`, which keeps the larger
+    count — and never once offered a missing prerequisite; the mutants it
+    was said to detect survived it (R5.10). The author had also watched
+    R5.1 happen inside that model test — a state going backwards after a
+    compaction and a snapshot — and adjusted the model to it. The model
+    is rewritten to predict every outcome before the store is called and
+    to count every kind, with the counts asserted; its mutation check is
+    in the tree (`tools/measure/store`: eleven of twelve mutants killed,
+    one equivalent through the public API). Measurement code is in the
+    tree under `tools/measure` — the differential harness and its exact
+    oracle, the manifold's near-tolerance script, the store's mutants,
+    the history probes with their recorded outputs (Q8, R5.16). Three of
+    the author's statements fell and are corrected where they stood: the
+    round-4 entry's "distance, description and verdict are as before"
+    (R5.15), "one part in `1e20`" (R5.13), "the loosest accepted case"
+    (R5.14). Advisories taken: the JavaScript estimator policy (R5.18)
+    and the sampler comment (R5.17).
   - `Vector::mv` is private; test code uses `as_multivector()`.
 - Adoption evidence at code HEAD `4c05ff6` (review round 4): **390
   nextest + 32 doctests green on the pinned nightly AND stable (1.101.0)**
@@ -380,10 +473,22 @@ All notable changes to Cliffy are documented here. Format follows
   refuses the pair.
 - `GeometricStore::append_operation` and `GeometricStore::save_snapshot`
   return `Result` (see Changed); `DeltaApplyError` gains
-  `MissingPrerequisite`, `DuplicateOperation`, `NotOneTick` and
-  `SnapshotNotPrefix`. A delta without a tick, or with more than one, is
-  no longer recorded; a caller that built deltas with empty clocks must
-  give each one tick of its source.
+  `MissingPrerequisite`, `DuplicateOperation`, `NotOneTick`,
+  `SnapshotNotPrefix` and `SnapshotNotFinite`. A delta without a tick, or
+  with more than one, is no longer recorded; a caller that built deltas
+  with empty clocks must give each one tick of its source.
+- `MemoryStoreConfig` has a third field, `now_ms` (review round 5, R5.4):
+  a struct literal without `..` does not compile.
+- `GeometricError::correction` is in GA3 basis order — `[s, e1, e2, e12,
+  e3, e13, e23, e123]` — where `e3` came before the bivectors (review
+  round 5, R5.7). It is serialized; a stored array in the old order names
+  the wrong blades. On `develop` the wasm error carried zero vectors and
+  nothing depended on the order.
+- `testRare().verified` is the estimator's verdict, not
+  `failureRate <= bound`; `testRare` and `testImpossible` throw on zero
+  samples (review round 5, R5.18).
+- `VectorClock`'s `==` is by value: `{a: 1, b: 0}` equals `{a: 1}` to
+  `==` as to every other comparison (review round 5, Q1).
 
 ### Removed (breaking — Phase 2 WS0, the salvage reaches tsukoshi)
 

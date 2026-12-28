@@ -22,3 +22,11 @@ linted, not part of the workspace. Outputs depend on the platform's
 on.
 
 `RUSTUP_TOOLCHAIN=nightly-2026-08-14` throughout, as the workspace pins.
+
+Give every checkout its own target directory: run these tools without
+`CARGO_TARGET_DIR` set, or set one per checkout. Two checkouts of this
+workspace built into one target directory share artifacts, and the one
+whose files are older than the last build in the other runs that other's
+code without rebuilding — `cargo nextest list` in a checkout of `649b002`
+listed this PR's round-5 tests (2026-12-28, caught because a test that did
+not exist there was printed).

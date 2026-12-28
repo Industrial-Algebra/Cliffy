@@ -140,9 +140,10 @@ All notable changes to Cliffy are documented here. Format follows
     2.56 ε over 1,154,377, under a corrected sampler (review round 4,
     R4.9: the sweep's "uniform `[-0.5, 0.5)`" draw lay on `[-1, 0.5)`).
     The four numbers are the same with the corrected distance, and are
-    printed by `typed_rotor_sweep_measurements` in the tree. As representatives there is no bound: at the
-    hemisphere boundary the eigensolver rounds `(1e-16, -1, 0, 0)`'s scalar
-    to zero and picks the other one — every sign flipped, `2.0` apart,
+    printed by `typed_rotor_sweep_measurements` in the tree. As
+    representatives there is no bound: at the hemisphere boundary the
+    eigensolver rounds `(1e-16, -1, 0, 0)`'s scalar to zero and picks the
+    other one — every sign flipped, `2.0` apart,
     `0.28` ε as rotations (R4.5). And the output's own sign is not
     promised: it converts from the canonical form of its observation, but
     465 of the 1,000 half-turns with integer axes `1..=10` come back with a
@@ -173,8 +174,8 @@ All notable changes to Cliffy are documented here. Format follows
     is accepted with an exact error `1e-30` past the bound, review round 4,
     R4.10 — a fraction of the bound that depends on the deviation's size,
     `5e-17` of it for a deviation at the bound; review round 5, R5.13) —
-    it chooses the one that
-    lands closer, additive on a tie: `1 → 1e-6` takes the compressed form,
+    it chooses the one that lands closer, additive on a tie: `1 → 1e-6`
+    takes the compressed form,
     two ulps off, over an additive form 135,795 ulps off that is within
     tolerance (review round 3, R3.5 and R3.10) — or refuses the pair
     (`DeltaApplyError::Unrepresentable`). Refused: a sign change the
@@ -194,8 +195,9 @@ All notable changes to Cliffy are documented here. Format follows
     serialized length depends on the codec — in JSON `Compressed` was two
     bytes longer than `Additive` for the same `+1` transform (empty source
     clock, one target tick, a nil id: 216 against 214; the totals are
-    example-specific) (review round 3, R3.12). No per-component or bit-exact guarantee is
-    made for the compressed form, and none in ulps: the guarantee is the
+    example-specific) (review round 3, R3.12). No per-component or
+    bit-exact guarantee is made for the compressed form, and none in
+    ulps: the guarantee is the
     relative test, and the measurements are four ulps at `1e-11 → 1e-20`,
     two at `1 → 1e-6`, 107 at `1e300 → 1` (2.4e-14 relative; R3.13) and
     422 at `1e300 → 1e-5` (7.1e-14) — examples from one probe set, not a
@@ -393,8 +395,9 @@ All notable changes to Cliffy are documented here. Format follows
     representatives; a `NaN` in a slot no constraint read verified
     `Pass`; and a finite magnitude target manufactured `inf` and `NaN`
     (on `develop` too). The contract is stated above and in the module
-    docs; the store gained a seeded model test that fails if any of its
-    three rules is removed. The wasm `Manifold` — a second implementation
+    docs; the store gained a seeded model test, said here to fail if any
+    of its three rules was removed — round 5 showed that it did not
+    (R5.10; see the next entry). The wasm `Manifold` — a second implementation
     of the Rust one's rules, into which each of their defects had to be
     fixed twice — is now a wrapper over it. Three more of the author's
     claims fell and are corrected where they stood: the 14 flipped
@@ -436,21 +439,29 @@ All notable changes to Cliffy are documented here. Format follows
     (R5.14). Advisories taken: the JavaScript estimator policy (R5.18)
     and the sampler comment (R5.17).
   - `Vector::mv` is private; test code uses `as_multivector()`.
-- Adoption evidence at code HEAD `4c05ff6` (review round 4): **390
-  nextest + 32 doctests green on the pinned nightly AND stable (1.101.0)**
-  (375 before the round, 313 on `develop`), clippy `-D warnings
+- Adoption evidence at code HEAD `c28599c`, run at `8d3e436` (which
+  changes no code; review round 5): **403 nextest + 1 ignored + 32
+  doctests green on the pinned nightly AND stable (1.101.0)** (390 before
+  the round, 313 on `develop`; the ignored one is the in-tree sweep
+  measurement, run on demand with `--release`), clippy `-D warnings
   --all-targets --all-features` both lanes, rustdoc `-D warnings` both
-  lanes, **wasm lane in headless Chrome and Firefox — lib 2/2 and
-  integration 46/46 in each, zero rustc warnings on the wasm32 target**
+  lanes, **wasm lane in headless Chrome and Firefox — lib 48/48 and
+  integration 2/2 + 2/2 (`wasm_tests`, and the new `wasm_store`) in each,
+  zero rustc warnings on the wasm32 target**
   (run with Nix-provided `chromium`/`chromedriver` and
   `firefox`/`geckodriver`; wasm-pack's own downloaded driver does not
   start on this host), `cliffy-tsukoshi` typecheck + build + 174 vitest,
   the examples workspace typecheck + 13 builds, `create-cliffy` build.
   Parity fixture `observation-set-parity.json`: 11 cases byte-stable,
   one added (`rotor_scale_invariant`) — md5 `680b14bd…`;
-  `ts-emitted-wire.json` `5f224136…` unchanged. The bit-level changes
-  above were measured with the review's differential harness and its
-  exact oracle; they are documented here, not denied.
+  `ts-emitted-wire.json` `5f224136…` — both byte-identical before and
+  after the run. The bit-level changes above were measured with the
+  review's differential harness and its exact oracle — in the tree as
+  `tools/measure/differential`, which reproduces them at `c28599c`
+  (`recorded/check-c28599c.txt`); they are documented here, not denied.
+  The sweep's two numbers come from `typed_rotor_sweep_measurements`,
+  the near-tolerance counts from `tools/measure/manifold`, the mutant
+  count from `tools/measure/store`.
 - Stable-lane lint repairs required by clippy 1.101.0 on code this change
   does not otherwise touch (behaviour-identical): `ui_organism.rs` index
   loops iterate the grid directly (`needless_range_loop`), and the
